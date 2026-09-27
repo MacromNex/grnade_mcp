@@ -13,9 +13,9 @@ cd "$(dirname "$0")"
 
 echo ""
 echo "[Step 1/3] Running setup command..."
-echo "Command: (command -v mamba >/dev/null 2>&1 && mamba env create -p ./env python=3.10 -y) |..."
+echo "Command: (command -v mamba >/dev/null 2>&1 && mamba create -p ./env python=3.10 -y) |..."
 
-(command -v mamba >/dev/null 2>&1 && mamba env create -p ./env python=3.10 -y) || (command -v conda >/dev/null 2>&1 && conda env create -p ./env python=3.10 -y) || (echo "Warning: Neither mamba nor conda found, creating venv instead" && python3 -m venv ./env)
+(command -v mamba >/dev/null 2>&1 && mamba create -p ./env python=3.10 -y) || (command -v conda >/dev/null 2>&1 && conda create -p ./env python=3.10 -y) || (echo "Warning: Neither mamba nor conda found, creating venv instead" && python3 -m venv ./env)
 
 echo ""
 echo "[Step 2/3] Running setup command..."
