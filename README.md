@@ -4,34 +4,40 @@ MCP server providing tools for RNA structure analysis, sequence evaluation, inve
 
 ## Installation
 
-### Prerequisites
+### Quick Setup
+
+The easiest way to set up the environment is using the provided setup script:
+
 ```bash
-# Ensure dependencies are installed
-pip install fastmcp loguru
+cd grnade_mcp
+bash quick_setup.sh
 ```
 
-### Install with Claude Code CLI (Recommended)
+This will automatically create the environment and install all dependencies including PyTorch and PyTorch Geometric.
 
-1. **Navigate to MCP directory**:
+### Manual Installation (Alternative)
+
+If you prefer manual installation:
+
+```bash
+# Create environment
+mamba create -p ./env python=3.10 -y
+mamba activate ./env
+
+# Install dependencies
+pip install fastmcp loguru torch torch-geometric
+```
+
+### Install with Claude Code CLI
+
+1. **Register MCP server**:
    ```bash
-   cd /path/to/grnade_mcp
+   claude mcp add geometric-rna-design -- $(pwd)/env/bin/python $(pwd)/src/server.py
    ```
 
-2. **Register MCP server**:
-   ```bash
-   claude mcp add geometric-rna-design -- python $(pwd)/src/server.py
-   ```
-
-3. **Verify installation**:
+2. **Verify installation**:
    ```bash
    claude mcp list | grep geometric-rna-design
-   # Should show: geometric-rna-design: ... - ✓ Connected
-   ```
-
-4. **Start using**:
-   ```bash
-   claude
-   # In Claude: "What tools are available from geometric-rna-design?"
    ```
 
 ### Alternative: Claude Desktop
