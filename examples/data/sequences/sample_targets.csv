@@ -1,0 +1,6 @@
+target_name,pdb_file,secondary_structure,mode,description
+RNASolo,examples/data/structures/RNASolo.pdb,.((((((((..(.[[[[[....((((....))))..)..))))))))........(((..]]]]]..)))...,3d,ZMP Riboswitch pseudoknotted structure
+RNA_polymerase,examples/data/structures/8t2p_A.pdb,,3d,RNA polymerase ribozyme structure
+simple_hairpin,,((((....)))),2d,Simple stem-loop structure for testing
+complex_pseudoknot,,.((((..[[[.))))...]]].,2d,Pseudoknot structure with crossing base pairs
+test_bulge,,(((((.((....)).))))),2d,Stem with internal bulge loop
