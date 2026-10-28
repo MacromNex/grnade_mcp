@@ -31,8 +31,9 @@ def test_analyze_rna_structure():
     result = server.analyze_rna_structure.fn(
         sequence="GGGAAACCC", predict_structure=True, verbose=False
     )
-    assert result["status"] == "success"
-    print(f"✅ Structure prediction: {result['status']}")
+    assert result["status"] == "partial"
+    assert result["prediction"]["is_scientific_prediction"] is False
+    print(f"⚠️ Heuristic preview only: {result['status']}")
 
     print()
 

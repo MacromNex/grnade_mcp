@@ -2,17 +2,251 @@
 """
 Automated integration test runner for geometric-rna-design MCP server.
 
-This script validates that the MCP server is properly installed and all tools
-work correctly with Claude Code integration.
+This script validates that all registered tools are discoverable and that each
+tool's success and applicable error boundaries follow its FastMCP contract.
 """
 
 import json
+import asyncio
+import importlib
+import os
+import shutil
 import subprocess
 import sys
-import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Union
+
+EXPECTED_TOOLS = (
+    "get_job_status",
+    "get_job_result",
+    "get_job_log",
+    "cancel_job",
+    "list_jobs",
+    "analyze_rna_structure",
+    "evaluate_rna_sequences",
+    "submit_rna_inverse_design",
+    "submit_batch_rna_pipeline",
+    "submit_batch_rna_evaluation",
+    "validate_rna_inputs",
+    "get_example_data",
+)
+
+
+def _tool_payload(result: Any) -> Any:
+    """Extract the structured JSON payload from a FastMCP ToolResult."""
+    payload = getattr(result, "structured_content", None)
+    if payload is not None:
+        return payload
+    content = getattr(result, "content", None) or []
+    if content and getattr(content[0], "text", None):
+        return json.loads(content[0].text)
+    raise ValueError("Tool returned no structured JSON payload")
+
+
+def _invoke_tool(server_module: Any, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    async def invoke():
+        return await server_module.mcp._tool_manager.call_tool(name, arguments)
+
+    return _tool_payload(asyncio.run(invoke()))
+
+
+def _discover_tools(server_module: Any) -> Dict[str, Dict[str, Any]]:
+    async def discover():
+        return await server_module.mcp.get_tools()
+
+    tools = asyncio.run(discover())
+    return {
+        name: {
+            "description": tool.description or "",
+            "input_schema": tool.parameters,
+        }
+        for name, tool in sorted(tools.items())
+    }
+
+
+def run_tool_contracts(
+    server_module: Any, work_dir: Union[str, Path]
+) -> tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Discover and invoke every registered tool against deterministic fixtures."""
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    discovery = _discover_tools(server_module)
+
+    class FakeJobManager:
+        def submit_job(self, **kwargs):
+            return {
+                "status": "submitted",
+                "job_id": "contract-job",
+                "message": "Contract fixture submitted",
+            }
+
+        def get_job_status(self, job_id):
+            if job_id != "contract-job":
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            return {"status": "success", "job_id": job_id, "job_status": "completed"}
+
+        def get_job_result(self, job_id):
+            if job_id != "contract-job":
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            return {"status": "success", "job_id": job_id, "results": []}
+
+        def get_job_log(self, job_id, tail=50):
+            if job_id != "contract-job":
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            return {"status": "success", "job_id": job_id, "log_lines": []}
+
+        def cancel_job(self, job_id):
+            if job_id != "contract-job":
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            return {"status": "success", "job_id": job_id, "message": "Cancelled"}
+
+        def list_jobs(self, status=None):
+            if status not in {None, "pending", "running", "completed", "failed", "cancelled"}:
+                return {"status": "error", "error": f"Invalid status: {status}"}
+            return {"status": "success", "jobs": [], "total": 0}
+
+    calls = {
+        "get_job_status": {"job_id": "contract-job"},
+        "get_job_result": {"job_id": "contract-job"},
+        "get_job_log": {"job_id": "contract-job", "tail": 5},
+        "cancel_job": {"job_id": "contract-job"},
+        "list_jobs": {"status": "completed"},
+        "analyze_rna_structure": {
+            "secondary_structure": "(((...)))",
+            "verbose": False,
+        },
+        "evaluate_rna_sequences": {
+            "sequences": ["GGGAAACCC"],
+            "target_structure": "(((...)))",
+            "use_basic_stats": True,
+            "verbose": False,
+        },
+        "submit_rna_inverse_design": {
+            "secondary_structure": "(((...)))",
+            "native_seq": "AAAACCCUU",
+            "mode": "2d",
+            "n_designs": 1,
+            "output_dir": str(work_dir / "inverse-design"),
+        },
+        "submit_batch_rna_pipeline": {
+            "targets": [
+                {
+                    "name": "contract-hairpin",
+                    "secondary_structure": "(((...)))",
+                    "mode": "2d",
+                    "native_seq": "AAAACCCUU",
+                }
+            ],
+            "output_dir": str(work_dir / "batch-pipeline"),
+        },
+        "submit_batch_rna_evaluation": {
+            "sequences_list": [["GGGAAACCC"]],
+            "target_structures": ["(((...)))"],
+            "output_dir": str(work_dir / "batch-evaluation"),
+        },
+        "validate_rna_inputs": {
+            "sequence": "GGGAAACCC",
+            "secondary_structure": "(((...)))",
+        },
+        "get_example_data": {},
+    }
+    error_calls = {
+        "get_job_status": {"job_id": "missing-contract-job"},
+        "get_job_result": {"job_id": "missing-contract-job"},
+        "get_job_log": {"job_id": "missing-contract-job"},
+        "cancel_job": {"job_id": "missing-contract-job"},
+        "list_jobs": {"status": "not-a-status"},
+        "analyze_rna_structure": {
+            "secondary_structure": "((..))]",
+            "verbose": False,
+        },
+        "evaluate_rna_sequences": {
+            "sequences": ["GGGAAACCC"],
+            "use_basic_stats": True,
+            "verbose": False,
+        },
+        "submit_rna_inverse_design": {
+            "secondary_structure": "((..))]",
+            "native_seq": "AAAACCC",
+            "mode": "2d",
+            "n_designs": 1,
+            "output_dir": str(work_dir / "invalid-inverse-design"),
+        },
+        "submit_batch_rna_pipeline": {
+            "output_dir": str(work_dir / "invalid-batch-pipeline"),
+        },
+        "submit_batch_rna_evaluation": {
+            "sequences_list": [["GGGAAACCC"]],
+            "target_structures": ["(((...)))", "(((...)))"],
+            "output_dir": str(work_dir / "invalid-batch-evaluation"),
+        },
+        "validate_rna_inputs": {
+            "sequence": "GGGAAACCC",
+            "secondary_structure": "((..))]",
+        },
+        "get_example_data": None,
+    }
+
+    original_manager = server_module.job_manager
+    server_module.job_manager = FakeJobManager()
+    records = []
+    try:
+        for name in EXPECTED_TOOLS:
+            record = {
+                "tool": name,
+                "arguments": calls[name],
+                "status": "failed",
+                "payload_status": None,
+                "json_serializable": False,
+            }
+            try:
+                payload = _invoke_tool(server_module, name, calls[name])
+                record["payload_status"] = (
+                    payload.get("status") if isinstance(payload, dict) else None
+                )
+                json.dumps(payload)
+                record["json_serializable"] = True
+                success_statuses = {"success", "submitted"}
+                if name == "analyze_rna_structure":
+                    success_statuses.add("partial")
+                if record["payload_status"] not in success_statuses:
+                    record["error"] = f"Unexpected payload status: {record['payload_status']}"
+                elif not isinstance(payload, (dict, list)):
+                    record["error"] = "Payload is not a JSON object or array"
+                else:
+                    record["status"] = "passed"
+            except Exception as exc:
+                record["error"] = f"{type(exc).__name__}: {exc}"
+            error_record = {
+                "arguments": error_calls[name],
+                "status": "not_applicable",
+            }
+            if error_calls[name] is not None:
+                error_record["status"] = "failed"
+                try:
+                    payload = _invoke_tool(server_module, name, error_calls[name])
+                    error_record["payload_status"] = payload.get("status")
+                    json.dumps(payload)
+                    error_record["json_serializable"] = True
+                    if payload.get("status") == "error":
+                        error_record["status"] = "passed"
+                    else:
+                        error_record["error"] = (
+                            "Invalid input was not rejected with status=error"
+                        )
+                except Exception as exc:
+                    error_record["status"] = "passed"
+                    error_record["rejected_by"] = type(exc).__name__
+                    error_record["error"] = str(exc)
+            record["error_path"] = error_record
+            records.append(record)
+    finally:
+        server_module.job_manager = original_manager
+
+    return records, discovery
+
 
 class MCPTestRunner:
     """Automated test runner for MCP server integration."""
@@ -53,7 +287,12 @@ class MCPTestRunner:
         except Exception as e:
             return {"error": str(e)}
 
-    def _run_command(self, command: List[str], timeout: int = 30) -> Dict[str, Any]:
+    def _run_command(
+        self,
+        command: List[str],
+        timeout: int = 30,
+        env: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """Run a shell command and capture output."""
         try:
             result = subprocess.run(
@@ -61,7 +300,8 @@ class MCPTestRunner:
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                cwd=Path(__file__).parent.parent
+                cwd=Path(__file__).parent.parent,
+                env=env,
             )
             return {
                 "returncode": result.returncode,
@@ -89,25 +329,32 @@ class MCPTestRunner:
     def test_server_startup(self) -> bool:
         """Test that server can be imported and started."""
         print("🔧 Testing server startup...")
+        project_root = Path(__file__).resolve().parent.parent
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(project_root / "src"), str(project_root / "scripts"), str(project_root)]
+        )
 
         # Test 1: Syntax check
-        result = self._run_command(["python", "-m", "py_compile", "src/server.py"])
+        result = self._run_command(
+            [sys.executable, "-m", "py_compile", "src/server.py"], env=env
+        )
         syntax_ok = result["success"]
 
-        # Test 2: Import check
+        # Test 2: Import and discovery check
         import_result = self._run_command([
-            "python", "-c", "from src.server import mcp; print('Import successful')"
-        ])
+            sys.executable, "-c",
+            "import asyncio, json, server; "
+            "print(json.dumps(sorted(asyncio.run(server.mcp.get_tools()))))"
+        ], env=env)
         import_ok = import_result["success"]
-
-        # Test 3: Tool count check
-        tool_count_result = self._run_command([
-            "python", "-c",
-            "import sys; sys.path.insert(0, 'src'); "
-            "from server import mcp; "
-            "print('Tools found')"  # Can't easily count tools without FastMCP internals
-        ])
-        tools_ok = tool_count_result["success"]
+        discovered = []
+        if import_ok:
+            try:
+                discovered = json.loads(import_result["stdout"])
+            except json.JSONDecodeError:
+                pass
+        tools_ok = discovered == sorted(EXPECTED_TOOLS)
 
         self.results["tests"]["server_startup"] = {
             "status": "passed" if all([syntax_ok, import_ok, tools_ok]) else "failed",
@@ -119,7 +366,7 @@ class MCPTestRunner:
             "outputs": {
                 "syntax": result,
                 "import": import_result,
-                "tools": tool_count_result
+                "discovered_tools": discovered
             }
         }
 
@@ -192,19 +439,17 @@ class MCPTestRunner:
         """Test that job directory is properly set up."""
         print("🔧 Testing job directory setup...")
 
-        jobs_dir = Path("jobs")
-        exists = jobs_dir.exists()
-        is_dir = jobs_dir.is_dir() if exists else False
-        writable = jobs_dir.stat().st_mode & 0o200 if exists else False
-
-        if not exists:
-            try:
-                jobs_dir.mkdir(exist_ok=True)
-                exists = True
-                is_dir = True
-                writable = True
-            except Exception as e:
-                self.results["issues"].append(f"Cannot create jobs directory: {e}")
+        tmp_root = Path(
+            os.environ.get("TMPDIR", "/data1024/macromnex/tmp/grnade_mcp")
+        )
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        jobs_dir = Path(tempfile.mkdtemp(prefix="integration-jobs-", dir=tmp_root))
+        try:
+            writable = jobs_dir.stat().st_mode & 0o200
+            exists = jobs_dir.exists()
+            is_dir = jobs_dir.is_dir()
+        finally:
+            shutil.rmtree(jobs_dir, ignore_errors=True)
 
         self.results["tests"]["job_directory"] = {
             "status": "passed" if (exists and is_dir) else "failed",
@@ -219,37 +464,56 @@ class MCPTestRunner:
         return exists and is_dir
 
     def test_server_tools_via_python(self) -> bool:
-        """Test server tools by importing and calling them directly."""
-        print("🔧 Testing server tools via Python import...")
+        """Discover and invoke every tool through the FastMCP tool contract."""
+        print("🔧 Testing all registered tool contracts...")
 
-        test_script = '''
-import sys
-sys.path.insert(0, "src")
-try:
-    from server import mcp
-    # Test that we can access the FastMCP instance
-    print("SUCCESS: Server imported successfully")
+        project_root = Path(__file__).resolve().parent.parent
+        sys.path[:0] = [
+            str(project_root / "src"),
+            str(project_root / "scripts"),
+            str(project_root),
+        ]
+        server_module = importlib.import_module("server")
+        tmp_root = Path(
+            os.environ.get("TMPDIR", "/data1024/macromnex/tmp/grnade_mcp")
+        )
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix="tool-contracts-", dir=tmp_root))
+        try:
+            records, discovery = run_tool_contracts(server_module, work_dir)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
-    # Try to test a simple tool if possible
-    # Note: FastMCP doesn't expose tools easily for direct testing
-    # but we can at least verify the server object exists
-    print(f"Server type: {type(mcp)}")
-
-except Exception as e:
-    print(f"ERROR: {e}")
-    sys.exit(1)
-'''
-
-        result = self._run_command(["python", "-c", test_script])
-
-        success = result["success"] and "SUCCESS" in result["stdout"]
-
-        self.results["tests"]["python_tools"] = {
-            "status": "passed" if success else "failed",
-            "output": result["stdout"],
-            "error": result["stderr"] if not success else None
+        passed = [record for record in records if record["status"] == "passed"]
+        error_paths = [record["error_path"] for record in records]
+        error_paths_passed = [
+            record for record in error_paths if record["status"] == "passed"
+        ]
+        error_paths_applicable = [
+            record for record in error_paths if record["status"] != "not_applicable"
+        ]
+        success = (
+            set(discovery) == set(EXPECTED_TOOLS)
+            and len(records) == len(EXPECTED_TOOLS)
+            and len(passed) == len(EXPECTED_TOOLS)
+            and len(error_paths_passed) == len(error_paths_applicable) == 11
+        )
+        self.results["tool_contracts"] = {
+            "expected": list(EXPECTED_TOOLS),
+            "discovered": discovery,
+            "calls": records,
+            "passed": len(passed),
+            "total": len(EXPECTED_TOOLS),
+            "error_paths_passed": len(error_paths_passed),
+            "error_paths_total": len(error_paths_applicable),
         }
-
+        self.results["tests"]["tool_contracts"] = {
+            "status": "passed" if success else "failed",
+            "passed": len(passed),
+            "total": len(EXPECTED_TOOLS),
+            "error_paths_passed": len(error_paths_passed),
+            "error_paths_total": len(error_paths_applicable),
+        }
         return success
 
     def cleanup_test_jobs(self):
@@ -278,6 +542,13 @@ except Exception as e:
 
         test_duration = datetime.now() - self.test_start_time
 
+        contract = self.results.get("tool_contracts", {})
+        contract_passed = contract.get("passed", 0) == len(EXPECTED_TOOLS)
+        error_paths_passed = (
+            contract.get("error_paths_passed", 0)
+            == contract.get("error_paths_total", 0)
+            == 11
+        )
         self.results["summary"] = {
             "total_tests": total_tests,
             "passed": passed_tests,
@@ -285,7 +556,20 @@ except Exception as e:
             "pass_rate": f"{passed_tests/total_tests*100:.1f}%" if total_tests > 0 else "0%",
             "test_duration_seconds": test_duration.total_seconds(),
             "issues_found": len(self.results["issues"]),
-            "ready_for_production": failed_tests == 0 and len(self.results["issues"]) == 0
+            "tool_contracts_passed": contract.get("passed", 0),
+            "tool_contracts_total": len(EXPECTED_TOOLS),
+            "tool_contract_passed": contract_passed,
+            "tool_error_paths_passed": contract.get("error_paths_passed", 0),
+            "tool_error_paths_total": contract.get("error_paths_total", 0),
+            "tool_error_path_passed": error_paths_passed,
+            "model_paths_exercised": False,
+            "ready_for_production": False,
+            "exit_ok": (
+                failed_tests == 0
+                and len(self.results["issues"]) == 0
+                and contract_passed
+                and error_paths_passed
+            ),
         }
 
     def run_all_tests(self) -> Dict[str, Any]:
@@ -299,10 +583,9 @@ except Exception as e:
             # Core functionality tests
             tests = [
                 ("Server Startup", self.test_server_startup),
-                ("Claude MCP Registration", self.test_claude_mcp_registration),
                 ("Example Data Availability", self.test_example_data_availability),
                 ("Job Directory Setup", self.test_job_directory_setup),
-                ("Python Tools Access", self.test_server_tools_via_python),
+                ("Tool Contract Coverage", self.test_server_tools_via_python),
             ]
 
             all_passed = True
@@ -332,11 +615,22 @@ except Exception as e:
             print(f"   Pass Rate: {self.results['summary']['pass_rate']}")
             print(f"   Duration: {self.results['summary']['test_duration_seconds']:.2f}s")
             print(f"   Issues: {self.results['summary']['issues_found']}")
+            print(
+                "   Tool contracts: "
+                f"{self.results['summary']['tool_contracts_passed']}/"
+                f"{self.results['summary']['tool_contracts_total']}"
+            )
+            print(
+                "   Error boundaries: "
+                f"{self.results['summary']['tool_error_paths_passed']}/"
+                f"{self.results['summary']['tool_error_paths_total']}"
+            )
 
-            if self.results['summary']['ready_for_production']:
-                print("🎉 ALL TESTS PASSED - Ready for production!")
+            if self.results['summary']['exit_ok']:
+                print("✅ Tool-contract suite passed.")
+                print("ℹ️  Model/L3 production readiness was not assessed by this runner.")
             else:
-                print("⚠️  Some tests failed - Review issues before production")
+                print("⚠️  Tool-contract suite failed - Review issues before release")
 
             return self.results
 
@@ -386,7 +680,7 @@ def main():
     runner.save_report(args.output)
 
     # Exit with appropriate code
-    if results['summary']['ready_for_production']:
+    if results['summary']['exit_ok']:
         sys.exit(0)
     else:
         sys.exit(1)

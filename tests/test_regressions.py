@@ -69,6 +69,90 @@ def test_extended_dotbracket_pseudoknot_is_valid():
     assert result["validation"]["is_valid"] is True
 
 
+def test_heuristic_prediction_is_not_presented_as_scientific_result():
+    import server
+    from rna_structure_analysis import run_rna_structure_analysis
+
+    mcp_result = server.analyze_rna_structure.fn(
+        sequence="GGGAAACCC", predict_structure=True, verbose=False
+    )
+    assert mcp_result["status"] == "partial"
+    assert mcp_result["prediction"]["method"] == "heuristic_preview"
+    assert mcp_result["prediction"]["is_scientific_prediction"] is False
+    assert "not a scientific" in mcp_result["prediction"]["note"].lower()
+
+    direct_result = run_rna_structure_analysis(
+        sequence="GGGAAACCC", predict_structure=True, verbose=False
+    )
+    assert direct_result["status"] == "partial"
+    assert direct_result["prediction"]["is_scientific_prediction"] is False
+
+
+def test_explicit_structure_remains_success_when_prediction_flag_is_set():
+    import server
+
+    result = server.analyze_rna_structure.fn(
+        secondary_structure="(((...)))",
+        predict_structure=True,
+        verbose=False,
+    )
+    assert result["status"] == "success"
+    assert result["prediction"] == {}
+
+
+def test_integration_runner_exercises_every_registered_tool(tmp_path):
+    import run_integration_tests
+    import server
+
+    records, discovery = run_integration_tests.run_tool_contracts(server, tmp_path)
+
+    assert set(discovery) == set(run_integration_tests.EXPECTED_TOOLS)
+    assert len(discovery) == 12
+    assert {record["tool"] for record in records} == set(
+        run_integration_tests.EXPECTED_TOOLS
+    )
+    assert all(record["status"] == "passed" for record in records)
+    assert all(record["json_serializable"] for record in records)
+    assert all(
+        record["error_path"]["status"] in {"passed", "not_applicable"}
+        for record in records
+    )
+    assert (
+        sum(record["error_path"]["status"] == "passed" for record in records) == 11
+    )
+    example = next(record for record in records if record["tool"] == "get_example_data")
+    assert example["error_path"]["status"] == "not_applicable"
+
+
+def test_test_prompts_match_actual_tool_contract():
+    prompt_text = (REPO_ROOT / "tests" / "test_prompts.md").read_text()
+    readme_text = (REPO_ROOT / "README.md").read_text()
+    for stale_name in (
+        "structure_path",
+        "analysis_type",
+        "input_sequences",
+        "config_file",
+    ):
+        assert stale_name not in prompt_text
+    for tool_name in (
+        "get_job_status",
+        "get_job_result",
+        "get_job_log",
+        "cancel_job",
+        "list_jobs",
+        "analyze_rna_structure",
+        "evaluate_rna_sequences",
+        "submit_rna_inverse_design",
+        "submit_batch_rna_pipeline",
+        "submit_batch_rna_evaluation",
+        "validate_rna_inputs",
+        "get_example_data",
+    ):
+        assert tool_name in prompt_text
+    assert "100% automated test coverage" not in readme_text
+    assert "Ready for Production" not in readme_text
+
+
 def test_validate_requires_input_and_rejects_fake_pdb(tmp_path):
     import server
 

@@ -59,7 +59,7 @@ python rna_structure_analysis.py --secondary_structure "(((...)))" --config ../c
 - ✅ Base pair identification and statistics
 - ✅ Pseudoknot detection
 - ✅ Stem and loop analysis
-- ✅ Simple structure prediction (heuristic)
+- ⚠️ Heuristic stem-loop preview (explicitly non-scientific; CLI reports `partial`)
 - ✅ JSON output with comprehensive metadata
 
 **Example Output:**

@@ -22,3 +22,19 @@ def test_job_id_validator_negative_control():
     with pytest.raises(ValueError):
         JobManager._validate_job_id("../escape")
     assert JobManager._validate_job_id("abc123") == "abc123"
+
+
+def test_heuristic_label_negative_control():
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
+    import rna_structure_analysis
+
+    preview = rna_structure_analysis.run_rna_structure_analysis(
+        sequence="GGGAAACCC", predict_structure=True, verbose=False
+    )
+    explicit = rna_structure_analysis.run_rna_structure_analysis(
+        secondary_structure="(((...)))", verbose=False
+    )
+    assert preview["status"] == "partial"
+    assert explicit["status"] == "success"
+    assert preview["prediction"]["method"] == "heuristic_preview"
+    assert explicit["prediction"] == {}

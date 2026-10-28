@@ -148,7 +148,10 @@ Analyze RNA secondary structure properties and statistics. **Fully independent t
 - `secondary_structure` (str, optional): Secondary structure in dot-bracket notation
 - `sequence` (str, optional): RNA sequence for prediction
 - `pdb_file` (str, optional): PDB file to analyze
-- `predict_structure` (bool, optional): Whether to predict structure from sequence
+- `predict_structure` (bool, optional): Return a heuristic stem-loop preview.
+  This is explicitly non-scientific: responses use `status="partial"` and
+  `prediction.is_scientific_prediction=false`. Use ViennaRNA or EternaFold for
+  folding prediction.
 - `output_file` (str, optional): Path to save results as JSON
 - `verbose` (bool, optional): Include detailed output
 
@@ -314,15 +317,16 @@ mamba run -p ./env python src/server.py --help
 - **Robust Job Management**: Persistent jobs, real-time monitoring, cancellation support
 - **Explicit Degradation**: Basic statistics are reported with advanced scores set to `null`
 - **Dual API Design**: Sync for fast ops, Submit for long ops
-- **Production Ready**: Comprehensive error handling, structured responses
-- **Well Tested**: 100% automated test coverage
+- **Contract Tested**: The 12-tool FastMCP contract is exercised by
+  `tests/run_integration_tests.py`; model/L3 readiness is validated separately
 
 ## Status
 
-- ✅ **Ready for Production**: Structure analysis and basic evaluation work immediately
+- ✅ **Contract Validated**: All 12 MCP tools are discoverable and callable
 - ✅ **Easy Integration**: Works with Claude Desktop and fastmcp CLI
 - ✅ **Scalable Design**: Job system handles large-scale processing
 - ⚠️ **Model Setup Required**: Advanced features need gRNAde model configuration
+- ⚠️ **L3 Not Implied**: Contract tests do not prove model accuracy or production readiness
 
 For complete documentation, see `reports/step6_mcp_tools.md`.
 

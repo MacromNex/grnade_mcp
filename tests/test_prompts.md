@@ -26,7 +26,9 @@ What MCP tools are available from geometric-rna-design? Give me a brief descript
 Explain how to use the analyze_rna_structure tool from geometric-rna-design. What parameters does it need and what does it return?
 ```
 
-**Expected Response**: Should explain structure_path parameter, optional analysis_type, and return format
+**Expected Response**: Should explain the optional `secondary_structure`, `sequence`,
+`pdb_file`, `predict_structure`, `output_file`, and `verbose` parameters, and that
+`predict_structure=True` returns only a clearly labeled heuristic preview.
 
 ---
 
@@ -34,29 +36,33 @@ Explain how to use the analyze_rna_structure tool from geometric-rna-design. Wha
 
 ### Prompt 2.1: Basic Structure Analysis
 ```
-Use the geometric-rna-design analyze_rna_structure tool to analyze the structure file "examples/data/structures/8t2p_A.pdb"
+Use the geometric-rna-design analyze_rna_structure tool with
+pdb_file="examples/data/structures/8t2p_A.pdb"
 ```
 
 **Expected Behavior**:
 - Tool executes within 30-60 seconds
-- Returns structure analysis with properties, metrics
+- Parses the PDB and returns `partial` until a secondary structure is supplied
 - No errors or timeouts
 
 ### Prompt 2.2: RNA Sequence Evaluation
 ```
-Use the geometric-rna-design evaluate_rna_sequences tool with the sequences file "examples/data/sequences/sample_designs.csv"
+Use the geometric-rna-design evaluate_rna_sequences tool with:
+- sequences: ["GGGAAACCC", "AUCGAUCG"]
+- target_structure: "(((...)))"
 ```
 
 **Expected Behavior**:
-- Evaluates RNA sequences for designability, stability
-- Returns metrics and scores
+- Returns JSON-safe per-sequence rows
+- In basic mode, unavailable model metrics are `null`, not zero
 - Completes quickly
 
 ### Prompt 2.3: Input Validation
 ```
 Use the geometric-rna-design validate_rna_inputs tool to check if these inputs are valid:
-- structure_file: "examples/data/structures/8t2p_A.pdb"
-- sequences_file: "examples/data/sequences/sample_designs.csv"
+- sequence: "GGGAAACCC"
+- secondary_structure: "(((...)))"
+- pdb_file: "examples/data/structures/8t2p_A.pdb"
 ```
 
 **Expected Behavior**:
@@ -74,7 +80,8 @@ Use the geometric-rna-design get_example_data tool to show me what example files
 
 ### Prompt 2.5: Error Handling Test
 ```
-Try to use the geometric-rna-design analyze_rna_structure tool with a non-existent file "/fake/path/nonexistent.pdb"
+Try to use the geometric-rna-design analyze_rna_structure tool with
+pdb_file="/fake/path/nonexistent.pdb"
 ```
 
 **Expected Behavior**:
@@ -89,8 +96,11 @@ Try to use the geometric-rna-design analyze_rna_structure tool with a non-existe
 ### Prompt 3.1: Submit RNA Inverse Design
 ```
 Use the geometric-rna-design submit_rna_inverse_design tool to start an inverse design job with:
-- target_structure: "examples/data/structures/8t2p_A.pdb"
-- output_dir: "test_outputs/inverse_design"
+- secondary_structure: "(((...)))"
+- native_seq: "AAAACCCUU"
+- mode: "2d"
+- n_designs: 1
+- output_dir: "/data1024/macromnex/tmp/grnade_mcp/inverse_design"
 ```
 
 **Expected Response Format**:
@@ -142,9 +152,9 @@ Use the geometric-rna-design list_jobs tool to show all submitted jobs with stat
 ### Prompt 3.6: Submit Batch Pipeline
 ```
 Use the geometric-rna-design submit_batch_rna_pipeline tool with:
-- input_sequences: "examples/data/sequences/sample_designs.csv"
-- config_file: "examples/data/configs/design.yaml"
-- output_dir: "test_outputs/batch_pipeline"
+- targets_file: "examples/data/sequences/sample_targets.csv"
+- max_workers: 1
+- output_dir: "/data1024/macromnex/tmp/grnade_mcp/batch_pipeline"
 ```
 
 **Expected Response**: Should submit batch job and return job_id
@@ -152,9 +162,10 @@ Use the geometric-rna-design submit_batch_rna_pipeline tool with:
 ### Prompt 3.7: Submit Batch Evaluation
 ```
 Use the geometric-rna-design submit_batch_rna_evaluation tool with:
-- input_dir: "test_outputs/inverse_design"
-- reference_dir: "examples/data/structures"
-- output_dir: "test_outputs/evaluation"
+- sequences_list: [["GGGAAACCC", "AUCGAUCG"]]
+- target_structures: ["(((...)))"]
+- use_basic_stats: true
+- output_dir: "/data1024/macromnex/tmp/grnade_mcp/batch_evaluation"
 ```
 
 **Expected Response**: Should submit evaluation job and return job_id
@@ -172,14 +183,16 @@ If any job is running too long, use the geometric-rna-design cancel_job tool to 
 
 ### Prompt 4.1: Invalid Parameters
 ```
-Try using the geometric-rna-design analyze_rna_structure tool with invalid parameters: structure_path="", analysis_type="invalid_type"
+Try using the geometric-rna-design analyze_rna_structure tool with
+secondary_structure="((..))]" and a mismatched sequence length
 ```
 
 **Expected Behavior**: Clear error messages about invalid inputs
 
 ### Prompt 4.2: Missing Files
 ```
-Try submitting a job with the geometric-rna-design submit_rna_inverse_design tool using non-existent target_structure="/fake/structure.pdb"
+Try submitting a job with the geometric-rna-design submit_rna_inverse_design tool using
+mode="3d" and pdb_file="/fake/structure.pdb"
 ```
 
 **Expected Behavior**: Should return error before starting job
@@ -206,8 +219,8 @@ Create a malformed PDB file and try to analyze it with geometric-rna-design anal
 ```
 I want to design RNA sequences for the target structure in "examples/data/structures/8t2p_A.pdb". Please:
 
-1. First, analyze the target structure to understand its properties
-2. Then, submit an inverse design job to generate sequences
+1. First, analyze the PDB with analyze_rna_structure and confirm the `partial` status
+2. Then, submit a 3D inverse design job with pdb_file and mode="3d"
 3. While that's running, show me the job status every minute
 4. Once complete, get the results and evaluate the designed sequences
 5. Finally, summarize the key findings
@@ -217,10 +230,10 @@ Walk me through this entire process step by step.
 
 ### Scenario 5.2: Batch Processing Workflow
 ```
-I have multiple RNA sequences in "examples/data/sequences/sample_designs.csv" that I want to process through the full pipeline. Please:
+I have multiple targets in "examples/data/sequences/sample_targets.csv" that I want to process through the full pipeline. Please:
 
-1. First, validate that the input file is properly formatted
-2. Submit a batch pipeline job to process all sequences
+1. First, inspect the CSV schema with get_example_data and validate a representative sequence
+2. Submit a batch pipeline job with targets_file and max_workers=1
 3. Monitor the job progress
 4. When complete, submit a batch evaluation job
 5. Show me the final evaluation results
@@ -261,8 +274,8 @@ Walk me through this troubleshooting process.
 ### Prompt 6.1: Concurrent Jobs
 ```
 Submit 3 different jobs simultaneously:
-1. RNA inverse design for "examples/data/structures/8t2p_A.pdb"
-2. Batch pipeline for "examples/data/sequences/sample_designs.csv"
+1. 3D RNA inverse design with pdb_file="examples/data/structures/8t2p_A.pdb"
+2. Batch pipeline with targets_file="examples/data/sequences/sample_targets.csv"
 3. Batch evaluation for existing results
 
 Show me how to monitor all jobs and manage the queue.
@@ -317,8 +330,8 @@ Verify that all tools return results in consistent JSON format with proper error
 - [ ] Parameter documentation is complete
 
 ### Sync Tools (< 1 minute execution)
-- [ ] analyze_rna_structure works with example PDB files
-- [ ] evaluate_rna_sequences processes CSV files correctly
+- [ ] analyze_rna_structure parses example PDB files and reports `partial`
+- [ ] evaluate_rna_sequences returns JSON-safe rows with unavailable metrics as `null`
 - [ ] validate_rna_inputs properly validates file formats
 - [ ] get_example_data returns available examples
 - [ ] Error handling is clear and helpful
@@ -359,4 +372,7 @@ Verify that all tools return results in consistent JSON format with proper error
 4. **Job Management**: Jobs should persist across server restarts
 5. **Cleanup**: Test jobs can be cancelled/cleaned up after testing
 
-This comprehensive test suite should verify all aspects of the geometric-rna-design MCP server integration with Claude Code.
+`python tests/run_integration_tests.py` enumerates the FastMCP registry and invokes
+all 12 tools through the tool-manager contract, including one applicable error
+boundary per input-bearing tool. It intentionally does not claim model/L3
+coverage; run the real model paths separately.

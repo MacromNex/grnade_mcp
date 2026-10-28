@@ -245,14 +245,10 @@ def analyze_loops(structure: str, paired_positions: List[Tuple[int, int]]) -> Di
 
 def predict_secondary_structure_simple(sequence: str) -> str:
     """
-    Simple secondary structure prediction (placeholder).
+    Generate a simple stem-loop preview for a sequence.
 
-    In a real implementation, this would use tools like:
-    - ViennaRNA RNAfold
-    - EternaFold
-    - RNAstructure
-
-    For now, returns a simple stem-loop structure as example.
+    This is intentionally not a scientific secondary-structure predictor.
+    The result must not be interpreted as a folding prediction.
     """
     length = len(sequence)
 
@@ -320,7 +316,7 @@ def run_rna_structure_analysis(
     if not sequence and not secondary_structure and not pdb_file:
         raise ValueError("Must provide sequence, secondary_structure, or pdb_file")
 
-    if predict_structure and not sequence:
+    if predict_structure and not sequence and not secondary_structure and not pdb_file:
         raise ValueError("Cannot predict structure without sequence")
 
     # Initialize results
@@ -370,6 +366,7 @@ def run_rna_structure_analysis(
             sequence = sequence or pdb_sequence
 
         # Get or predict secondary structure
+        used_heuristic_preview = False
         if secondary_structure:
             target_structure = secondary_structure
             if config["verbose"]:
@@ -401,13 +398,19 @@ def run_rna_structure_analysis(
             }
         elif predict_structure and sequence:
             target_structure = predict_secondary_structure_simple(sequence)
+            used_heuristic_preview = True
             results["prediction"] = {
-                "method": "simple_heuristic",
+                "method": "heuristic_preview",
                 "predicted_structure": target_structure,
-                "note": "This is a placeholder prediction. Use ViennaRNA or EternaFold for real predictions."
+                "is_scientific_prediction": False,
+                "confidence": None,
+                "note": (
+                    "Heuristic preview only; this is not a scientific secondary-structure "
+                    "prediction. Use ViennaRNA or EternaFold for folding prediction."
+                ),
             }
             if config["verbose"]:
-                print(f"🔮 Predicted structure: {target_structure}")
+                print(f"⚠️  Heuristic structure preview (not predictive): {target_structure}")
         else:
             raise ValueError("No structure provided and prediction not requested")
 
@@ -493,6 +496,17 @@ def run_rna_structure_analysis(
 
         return {
             **results,
+            "status": "partial" if used_heuristic_preview else "success",
+            **(
+                {
+                    "message": (
+                        "Heuristic preview only; structural statistics and "
+                        "interactions are not scientific folding predictions"
+                    )
+                }
+                if used_heuristic_preview
+                else {}
+            ),
             "config_used": config,
             "output_file": str(output_path) if output_path else None
         }
@@ -551,7 +565,15 @@ def main():
             config=config
         )
 
-        if result.get('success', True):
+        if result.get('status') == 'partial':
+            print("⚠️  Partial: heuristic preview is not a scientific structure prediction")
+            if result.get('output_file'):
+                print(f"📁 Output saved to: {result['output_file']}")
+            if result.get('summary'):
+                print(
+                    f"   Preview length: {result['summary'].get('length', 0)} nucleotides"
+                )
+        elif result.get('success', True):
             print(f"✅ Success: Structure analysis complete")
             if result.get('output_file'):
                 print(f"📁 Output saved to: {result['output_file']}")
