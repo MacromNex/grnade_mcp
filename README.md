@@ -165,6 +165,7 @@ basic statistics remain available and model-based scores are returned as `null`.
 **Parameters:**
 - `sequences` (List[str] or str): RNA sequences or comma-separated string
 - `target_structure` (str): Target secondary structure in dot-bracket notation
+- `native_sequence` (str, optional): Reference sequence for SHAPE self-consistency
 - `output_file` (str, optional): Path to save results as CSV
 - `use_basic_stats` (bool): Whether to use basic statistics mode
 - `verbose` (bool): Include detailed output
@@ -180,6 +181,7 @@ Submit RNA inverse design for background processing. Generates RNA sequences tha
 
 **Parameters:**
 - `secondary_structure` (str, optional): Secondary structure for 2D mode
+- `native_seq` (str, required for 2D): Reference sequence used to initialize 2D design
 - `pdb_file` (str, optional): PDB file path for 3D mode
 - `mode` (str): Design mode - "2d" or "3d"
 - `n_designs` (int): Number of sequences to generate
@@ -191,7 +193,7 @@ Submit RNA inverse design for background processing. Generates RNA sequences tha
 
 **Example:**
 ```
-submit_rna_inverse_design(secondary_structure="(((...)))", mode="2d", n_designs=20)
+submit_rna_inverse_design(secondary_structure="(((...)))", native_seq="AAAACCCUU", mode="2d", n_designs=20)
 submit_rna_inverse_design(pdb_file="structure.pdb", mode="3d", n_designs=50)
 ```
 
@@ -201,7 +203,7 @@ Submit batch RNA design pipeline for multiple targets. Runs high-throughput RNA 
 **Parameters:**
 - `targets_file` (str, optional): Path to CSV file with targets
 - `pdb_dir` (str, optional): Directory with PDB files
-- `targets` (List[str], optional): List of target dictionaries
+- `targets` (List[dict], optional): List of target dictionaries
 - `output_dir` (str, optional): Directory for outputs
 - `n_designs_per_target` (int): Number of sequences per target
 - `max_workers` (int, optional): Maximum parallel workers
