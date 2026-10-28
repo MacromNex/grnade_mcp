@@ -192,7 +192,9 @@ def build_featurizer(imports, config: Dict[str, Any]):
         max_num_conformers=config["max_num_conformers"],
         noise_scale=config["noise_scale"],
         drop_prob_3d=config["drop_prob_3d"],
-        device=config.get("device", "cpu"),
+        # The upstream featurizer mixes CPU-created masks internally. Build on
+        # CPU, then migrate the complete Data object to the model device.
+        device="cpu",
     )
 
 
@@ -239,7 +241,7 @@ def create_partial_bias(partial_seq: str, featurizer, device, out_dim: int):
 def sample_sequences(model, featurizer, raw_data, config: Dict[str, Any], partial_seq=None):
     """Sample RNA sequences using the model."""
     device = torch.device(config.get("device", "cpu"))
-    data = featurizer(raw_data).to(device)
+    data = _to_device(featurizer(raw_data), device)
     bias = create_partial_bias(partial_seq, featurizer, device, model.out_dim)
     sequences = []
     perplexities = []
@@ -269,6 +271,15 @@ def sample_sequences(model, featurizer, raw_data, config: Dict[str, Any], partia
             temperatures.append(float(temperature))
         remaining -= batch_size
     return sequences, perplexities, temperatures
+
+
+def _to_device(data, device):
+    """Move every tensor attribute on a PyG Data object to the model device."""
+    data = data.to(device)
+    for key, value in list(data.items()):
+        if isinstance(value, torch.Tensor):
+            data[key] = value.to(device)
+    return data
 
 
 # ==============================================================================
