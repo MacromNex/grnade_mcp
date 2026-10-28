@@ -357,4 +357,5 @@ The use case execution was **highly successful**, with 3 of 4 use cases working 
 
 The implementation demonstrates the full capabilities of the gRNAde framework and provides a solid foundation for MCP server integration. The remaining issues are primarily related to array dimension handling in evaluation metrics and can be addressed with targeted fixes to the scoring functions.
 
-**Overall Assessment**: ✅ **Production Ready** with minor fixes needed for full evaluation functionality.
+**Overall Assessment**: ⚠️ Historical snapshot: core paths were operational, but model/L3
+and production readiness require separate current validation.

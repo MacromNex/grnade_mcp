@@ -679,7 +679,7 @@ def get_example_data() -> dict:
     Get information about available example datasets for testing.
 
     Returns:
-        Dictionary with example files, descriptions, and usage examples
+        Dictionary with built-in example sequences, structures, and commands
     """
     examples = {
         "status": "success",

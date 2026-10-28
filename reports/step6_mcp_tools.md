@@ -587,16 +587,15 @@ for job in jobs['jobs'][:3]:
 - Clear error messages with troubleshooting guidance
 - Input validation before processing
 
-### 📊 **Comprehensive Testing**
-- 100% automated test coverage
-- Realistic runtime testing
-- Job lifecycle validation
+### 📊 **Current Contract Testing**
+- All 12 registered tools are discovered and invoked by the contract runner
+- Applicable error boundaries are exercised
+- Model/L3 accuracy is validated separately and is not implied by contract tests
 
-### 🎯 **Production Ready**
-- Structured error responses
-- Detailed logging and monitoring
-- Package manager independence (mamba/conda)
-- Clear documentation and examples
+### 🎯 **Operational Note**
+- Contract responses are structured and JSON-serializable
+- Model-backed paths require separate model/L3 validation
+- Production readiness is not asserted by this report
 
 ---
 
@@ -622,16 +621,17 @@ for job in jobs['jobs'][:3]:
 
 **Key Achievements:**
 - **Complete API Coverage**: Both sync and submit APIs implemented
-- **Production-Grade Job Management**: Persistent, monitored, cancellable
-- **100% Test Coverage**: All tools and job management tested
+- **Job Management**: Persistent, monitored, cancellable
+- **Contract Coverage**: All 12 tools and applicable error boundaries tested
 - **Graceful Degradation**: Works even without full model setup
 - **Clear Documentation**: Comprehensive usage examples and troubleshooting
 - **LLM-Optimized**: Tool descriptions designed for AI agent use
 
 **Immediate Usability:**
-- ✅ **Ready for Production**: Structure analysis and basic evaluation work immediately
+- ✅ **Contract Validated**: All tools are discoverable and callable
 - ✅ **Easy Integration**: Works with Claude Desktop and fastmcp CLI
 - ✅ **Scalable Design**: Job system handles large-scale processing
 - ⚠️ **Model Setup Required**: Advanced features need gRNAde model configuration
+- ⚠️ **Production Readiness Not Asserted**: Run model/L3 validation before deployment
 
 The MCP server provides a robust foundation for RNA analysis and design, with excellent fallback behavior and comprehensive job management capabilities.

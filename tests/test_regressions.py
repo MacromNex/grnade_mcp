@@ -157,6 +157,9 @@ def test_test_prompts_match_actual_tool_contract():
             REPO_ROOT / "tests" / "test_prompts.md",
             REPO_ROOT / "reports" / "step7_integration.md",
             REPO_ROOT / "reports" / "step7_integration_auto.json",
+            REPO_ROOT / "reports" / "step6_mcp_tools.md",
+            REPO_ROOT / "reports" / "step4_execution.md",
+            REPO_ROOT / "USE_CASES_REPORT.md",
         )
     )
     for stale_name in (
@@ -188,8 +191,12 @@ def test_test_prompts_match_actual_tool_contract():
         "Production-ready",
         "PRODUCTION READY",
         '"ready_for_production": true',
+        "100% Test Coverage",
     ):
         assert stale_claim not in documentation
+    assert "example files, descriptions" not in (
+        REPO_ROOT / "src" / "server.py"
+    ).read_text()
     assert "sample_targets.csv" in prompt_text
     assert "get_example_data" not in (
         REPO_ROOT / "tests" / "test_prompts.md"
