@@ -242,6 +242,7 @@ def sample_sequences(model, featurizer, raw_data, config: Dict[str, Any], partia
     bias = create_partial_bias(partial_seq, featurizer, device, model.out_dim)
     sequences = []
     perplexities = []
+    temperatures = []
     remaining = config["n_pass"]
     while remaining > 0:
         temperature = np.random.uniform(
@@ -264,8 +265,9 @@ def sample_sequences(model, featurizer, raw_data, config: Dict[str, Any], partia
         for sample, value in zip(samples.cpu().numpy(), perplexity):
             sequences.append("".join(NUM_TO_LETTER[int(num)] for num in sample))
             perplexities.append(float(value))
+            temperatures.append(float(temperature))
         remaining -= batch_size
-    return sequences, perplexities
+    return sequences, perplexities, temperatures
 
 
 # ==============================================================================
@@ -346,7 +348,7 @@ def run_rna_inverse_design(
 
     try:
         # Generate sequences
-        sequences, perplexities = sample_sequences(
+        sequences, perplexities, temperatures = sample_sequences(
             model, featurizer, raw_data, config, partial_seq=partial_seq
         )
         if not sequences:
@@ -365,7 +367,7 @@ def run_rna_inverse_design(
         results_df = pd.DataFrame({
             "sequence": sequences,
             "perplexity": perplexities,
-            "temperature": [config["temperature_min"]] * len(sequences),
+            "temperature": temperatures,
             "seed": [config["seed"]] * len(sequences),
             "mode": [mode] * len(sequences),
             "length": [len(seq) for seq in sequences]

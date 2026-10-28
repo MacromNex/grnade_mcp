@@ -18,6 +18,7 @@ Example:
 # ==============================================================================
 import argparse
 import os
+import re
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 import json
@@ -194,11 +195,10 @@ def evaluate_sequence_advanced(
                     samples, native_sequence, mask, ribonanza_model
                 )[0]
             )
-        sc_ribonanza_ss = float(
-            imports["self_consistency_score_ribonanzanet_sec_struct"](
-                samples, target_structure, mask, ribonanza_ss_model
-            )
+        ss_values = imports["self_consistency_score_ribonanzanet_sec_struct"](
+            samples, target_structure, mask, ribonanza_ss_model
         )
+        sc_ribonanza_ss = float(np.asarray(ss_values).reshape(-1)[0])
 
         return {
             "openknot_score": openknot_score,
@@ -327,9 +327,9 @@ def run_rna_evaluation(
         "total_sequences": len(sequences_list),
         "mean_length": float(results_df["length"].mean()) if len(results_df) else 0.0,
         "mean_gc_content": float(results_df["gc_content"].mean()) if len(results_df) else 0.0,
-        "mean_openknot_score": float(results_df["openknot_score"].dropna().mean()) if advanced_evaluation else None,
-        "mean_sc_ribonanzanet": float(results_df["sc_score_ribonanzanet"].dropna().mean()) if advanced_evaluation else None,
-        "mean_sc_ribonanzanet_ss": float(results_df["sc_score_ribonanzanet_ss"].dropna().mean()) if advanced_evaluation else None,
+        "mean_openknot_score": _finite_mean(results_df["openknot_score"]) if advanced_evaluation else None,
+        "mean_sc_ribonanzanet": _finite_mean(results_df["sc_score_ribonanzanet"]) if advanced_evaluation else None,
+        "mean_sc_ribonanzanet_ss": _finite_mean(results_df["sc_score_ribonanzanet_ss"]) if advanced_evaluation else None,
         "advanced_evaluation_used": advanced_evaluation
     }
 
@@ -360,6 +360,12 @@ def run_rna_evaluation(
     }
 
 
+def _finite_mean(values) -> Optional[float]:
+    numeric = pd.to_numeric(values, errors="coerce").dropna()
+    numeric = numeric[np.isfinite(numeric)]
+    return float(numeric.mean()) if len(numeric) else None
+
+
 # ==============================================================================
 # CLI Interface
 # ==============================================================================
@@ -371,7 +377,7 @@ def main():
     parser.add_argument('--sequences', help='Comma-separated sequences or path to CSV file')
     parser.add_argument('--sequences_file', help='Path to CSV file containing sequences')
     parser.add_argument('--native_sequence', help='Native RNA sequence for SHAPE comparison')
-    parser.add_argument('--target_structure', required=True, help='Target secondary structure')
+    parser.add_argument('--target_structure', help='Target secondary structure')
     parser.add_argument('--output', help='Output CSV file path')
     parser.add_argument('--output_dir', help='Output directory (batch mode)')
     parser.add_argument('--batch_file', help='JSON batch specification')
@@ -386,6 +392,10 @@ def main():
     if args.config:
         with open(args.config) as f:
             config = json.load(f)
+    if config is None:
+        config = {}
+    if args.verbose:
+        config["verbose"] = True
 
     if args.batch_file:
         batch = json.load(open(args.batch_file))
@@ -400,16 +410,26 @@ def main():
         output_dir.mkdir(parents=True, exist_ok=True)
         combined = []
         for name, sequences, target in zip(names, sequences_list, target_structures):
+            safe_name = str(name)
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", safe_name):
+                raise ValueError(
+                    "sequence_names may contain only letters, digits, dot, underscore, hyphen"
+                )
             result = run_rna_evaluation(
                 sequences=sequences,
                 target_structure=target,
-                output_file=output_dir / f"{name}.csv",
-                config={**config, "use_basic_stats": True},
+                output_file=output_dir / f"{safe_name}.csv",
+                config={**config, "use_basic_stats": args.basic_only},
             )
-            combined.append({"name": name, **result["metadata"], "summary_stats": result["summary_stats"]})
+            combined.append(
+                {"name": safe_name, **result["metadata"], "summary_stats": result["summary_stats"]}
+            )
         json.dump(combined, open(output_dir / "batch_evaluation.json", "w"), indent=2)
         print(f"✅ Success: Evaluated {len(combined)} sequence sets")
         return 0
+
+    if not args.target_structure:
+        parser.error("--target_structure is required outside batch mode")
 
     if args.sequences_file:
         sequences_input = args.sequences_file
@@ -422,10 +442,6 @@ def main():
         parser.error("Must provide either --sequences or --sequences_file")
 
     # Add CLI options to config
-    if config is None:
-        config = {}
-    if args.verbose:
-        config['verbose'] = True
     config['use_basic_stats'] = args.basic_only
 
     # Run evaluation

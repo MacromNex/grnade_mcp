@@ -73,6 +73,12 @@ def validate_target(target: Dict[str, Any]) -> bool:
         if not target.get('secondary_structure'):
             print(f"❌ Target {target['name']}: 2D mode requires secondary_structure")
             return False
+        if not target.get('native_seq'):
+            print(f"❌ Target {target['name']}: 2D mode requires native_seq")
+            return False
+        if len(target['native_seq']) != len(target['secondary_structure']):
+            print(f"❌ Target {target['name']}: native_seq and secondary_structure lengths differ")
+            return False
 
     return True
 
@@ -91,14 +97,18 @@ def load_targets_from_csv(csv_file: Union[str, Path]) -> List[Dict[str, Any]]:
 
     targets = []
     for _, row in df.iterrows():
+        def text_value(key):
+            value = row.get(key, None)
+            return None if pd.isna(value) else value
+
         target = {
             'name': row['target_name'],
-            'pdb_file': row.get('pdb_file', None),
-            'secondary_structure': row.get('secondary_structure', None),
-            'mode': row.get('mode', '3d' if row.get('pdb_file') else '2d'),
-            'native_seq': row.get('native_seq', None),
-            'partial_seq': row.get('partial_seq', None),
-            'description': row.get('description', '')
+            'pdb_file': text_value('pdb_file'),
+            'secondary_structure': text_value('secondary_structure'),
+            'mode': text_value('mode') or ('3d' if text_value('pdb_file') else '2d'),
+            'native_seq': text_value('native_seq'),
+            'partial_seq': text_value('partial_seq'),
+            'description': text_value('description') or '',
         }
 
         # Auto-correct mode if needed
@@ -174,6 +184,7 @@ def design_single_target(target: Dict[str, Any], config: Dict[str, Any]) -> Dict
         design_config = {
             'total_samples': config.get('total_samples', 1000),
             'n_pass': config.get('n_designs_per_target', 100),
+            'native_seq': target.get('native_seq'),
             'seed': 42,
             'verbose': False  # Quiet for batch processing
         }
@@ -187,6 +198,8 @@ def design_single_target(target: Dict[str, Any], config: Dict[str, Any]) -> Dict
         else:
             result = functions['design'](
                 secondary_structure=target['secondary_structure'],
+                native_seq=target.get('native_seq'),
+                partial_seq=target.get('partial_seq'),
                 mode='2d',
                 config=design_config
             )
@@ -562,6 +575,7 @@ def main():
     parser.add_argument('--n_designs_per_target', type=int, help='Number of designs per target')
     parser.add_argument('--max_workers', type=int, help='Maximum parallel workers')
     parser.add_argument('--batch_size', type=int, help='Batch size for processing')
+    parser.add_argument('--max_results_per_target', type=int, help='Maximum results per target')
 
     # Processing options
     parser.add_argument('--no_evaluation', action='store_true', help='Skip evaluation phase')
@@ -589,6 +603,7 @@ def main():
         'n_designs_per_target': args.n_designs_per_target,
         'max_workers': args.max_workers,
         'batch_size': args.batch_size,
+        'max_results_per_target': args.max_results_per_target,
         'evaluation_enabled': not args.no_evaluation,
         'filtering_enabled': not args.no_filtering,
         'verbose': args.verbose
@@ -606,6 +621,11 @@ def main():
             config=config
         )
 
+        successful = result["summary"]["successful_designs"]
+        total = result["summary"]["total_targets"]
+        if successful != total:
+            print(f"\n❌ Batch pipeline completed with {successful}/{total} successful targets")
+            return 1
         print(f"\n✅ Batch pipeline completed successfully!")
         print(f"📁 Results: {result['output_dir']}")
 

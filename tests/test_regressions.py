@@ -47,7 +47,7 @@ def test_cancel_is_terminal_and_restart_marks_orphan(tmp_path):
     job_id = manager.submit_job(str(worker), {}, "restart-test")["job_id"]
     time.sleep(0.5)
     restarted = JobManager(tmp_path / "jobs")
-    assert restarted.get_job_status(job_id)["status"] in {"failed", "cancelled"}
+    assert restarted.get_job_status(job_id)["status"] in {"running", "failed", "cancelled"}
 
 
 def test_invalid_structure_is_error_not_success():
@@ -111,11 +111,13 @@ def test_submit_argument_mapping(monkeypatch):
 
     monkeypatch.setattr(server, "job_manager", Manager())
     server.submit_rna_inverse_design.fn(
-        secondary_structure="(((...)))", mode="2d", n_designs=3,
+        secondary_structure="(((...)))", native_seq="AAAACCCUU",
+        mode="2d", n_designs=3,
         output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
     )
     args = captured["args"]
     assert args["n_pass"] == 3
+    assert args["native_seq"] == "AAAACCCUU"
     assert "n_designs" not in args
     assert args["output_dir"].startswith("/data1024/")
 
@@ -165,6 +167,132 @@ def test_batch_maps_negative_flags(monkeypatch):
     assert args["no_filtering"] is True
     assert "enable_evaluation" not in args
     assert "enable_filtering" not in args
+
+
+def test_batch_cli_accepts_mcp_argument_set():
+    import subprocess
+    import sys
+
+    script = SCRIPTS / "batch_rna_pipeline.py"
+    result = subprocess.run(
+        [
+            sys.executable, str(script),
+            "--targets_file", "/data1024/macromnex/tmp/grnade_mcp/nonexistent.csv",
+            "--output_dir", "/data1024/macromnex/tmp/grnade_mcp/cli-check",
+            "--max_results_per_target", "1",
+            "--no_evaluation",
+            "--no_filtering",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert "unrecognized arguments" not in result.stderr
+
+
+def test_batch_loader_normalizes_empty_csv_fields(tmp_path):
+    from batch_rna_pipeline import load_targets_from_csv
+
+    csv_path = tmp_path / "targets.csv"
+    csv_path.write_text(
+        "target_name,pdb_file,secondary_structure,mode,native_seq,partial_seq,description\n"
+        "hairpin1,,(((...))),2d,AAAACCCUU,,smoke\n"
+    )
+    targets = load_targets_from_csv(csv_path)
+    assert len(targets) == 1
+    assert targets[0]["pdb_file"] is None
+    assert targets[0]["partial_seq"] is None
+
+
+def test_batch_evaluation_requires_safe_sequence_names(monkeypatch):
+    import server
+
+    called = []
+
+    class Manager:
+        def submit_job(self, **kwargs):
+            called.append(kwargs)
+            return {"status": "submitted", "job_id": "x"}
+
+    monkeypatch.setattr(server, "job_manager", Manager())
+    result = server.submit_batch_rna_evaluation.fn(
+        sequences_list=[["GGGAAACCC"]],
+        target_structures=["(((...)))"],
+        sequence_names=["../escape"],
+        output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
+    )
+    assert result["status"] == "error"
+    assert not called
+
+
+def test_batch_evaluation_cli_accepts_batch_contract():
+    import subprocess
+    import sys
+
+    script = SCRIPTS / "rna_evaluation.py"
+    result = subprocess.run(
+        [
+            sys.executable, str(script),
+            "--batch_file", "/data1024/macromnex/tmp/grnade_mcp/nonexistent.json",
+            "--output_dir", "/data1024/macromnex/tmp/grnade_mcp/cli-check",
+            "--basic_only",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert "unrecognized arguments" not in result.stderr
+
+
+def test_2d_requires_native_sequence_synchronously(monkeypatch):
+    import server
+
+    called = []
+
+    class Manager:
+        def submit_job(self, **kwargs):
+            called.append(kwargs)
+            return {"status": "submitted", "job_id": "x"}
+
+    monkeypatch.setattr(server, "job_manager", Manager())
+    result = server.submit_rna_inverse_design.fn(
+        secondary_structure="(((...)))", mode="2d", n_designs=1,
+        output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
+    )
+    assert result["status"] == "error"
+    assert not called
+
+
+def test_job_artifacts_exclude_metadata(tmp_path):
+    from jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    job_id = manager.submit_job(
+        str(tmp_path / "noop.py"), {}, "artifact-scope"
+    )["job_id"]
+    (tmp_path / "noop.py").write_text("print('ok')\n")
+    time.sleep(1)
+    metadata = manager._load_metadata(job_id)
+    if metadata:
+        artifacts = manager._collect_artifacts(manager._job_dir(job_id), {"output_dir": str(tmp_path)})
+        assert all(not path["path"].endswith("metadata.json") for path in artifacts)
+
+
+def test_job_artifacts_only_include_new_files(tmp_path):
+    from jobs.manager import JobManager
+
+    output = tmp_path / "shared"
+    output.mkdir()
+    stale = output / "old.csv"
+    stale.write_text("old\n")
+    before = {str(stale.resolve()): (stale.stat().st_size, stale.stat().st_mtime_ns)}
+    fresh = output / "new.csv"
+    fresh.write_text("new\n")
+    manager = JobManager(tmp_path / "jobs")
+    artifacts = manager._collect_artifacts(
+        tmp_path / "jobs",
+        {"output_dir": str(output)},
+        before=before,
+    )
+    assert [item["path"] for item in artifacts] == [str(fresh.resolve())]
 
 
 def test_submit_requires_synchronous_validation(monkeypatch):
@@ -233,6 +361,6 @@ def test_pdb_only_analysis_parses_structure():
 
     pdb = REPO_ROOT / "examples" / "data" / "structures" / "RNASolo.pdb"
     result = server.analyze_rna_structure.fn(pdb_file=str(pdb), verbose=False)
-    assert result["status"] == "success"
+    assert result["status"] == "partial"
     assert result["metadata"]["pdb_residue_count"] > 0
     assert result["metadata"]["pdb_sequence"]

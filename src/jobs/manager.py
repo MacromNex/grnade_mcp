@@ -64,10 +64,26 @@ class JobManager:
                 JobStatus.PENDING.value,
                 JobStatus.RUNNING.value,
             }:
+                pid = metadata.get("pid")
+                if pid and self._pid_is_alive(int(pid)):
+                    metadata["orphaned"] = True
+                    metadata["error"] = "Job process is alive but not owned by this manager"
+                    self._save_metadata(job_dir.name, metadata)
+                    continue
                 metadata["status"] = JobStatus.FAILED.value
                 metadata["error"] = "Job process is no longer owned by this manager"
                 metadata["completed_at"] = datetime.now().isoformat()
                 self._save_metadata(job_dir.name, metadata)
+
+    @staticmethod
+    def _pid_is_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except (ProcessLookupError, ValueError):
+            return False
+        except PermissionError:
+            return True
 
     def submit_job(
         self,
@@ -146,6 +162,7 @@ class JobManager:
                 # Run script with proper working directory
                 log_file = job_dir / "job.log"
                 script_dir = Path(script_path).parent
+                before = self._snapshot_artifacts(args)
 
                 with open(log_file, 'w') as log:
                     process = subprocess.Popen(
@@ -156,6 +173,8 @@ class JobManager:
                         env=dict(os.environ, PYTHONPATH=str(script_dir.parent)),
                         start_new_session=True,
                     )
+                    metadata["pid"] = process.pid
+                    self._save_metadata(job_id, metadata)
                     self._running_jobs[job_id] = process
                     process.wait()
 
@@ -163,7 +182,7 @@ class JobManager:
                 if job_id in self._cancelled_jobs:
                     metadata["status"] = JobStatus.CANCELLED.value
                 elif process.returncode == 0:
-                    artifacts = self._collect_artifacts(job_dir, args)
+                    artifacts = self._collect_artifacts(job_dir, args, before=before)
                     metadata["artifacts"] = artifacts
                     if args.get("output_dir") and not artifacts:
                         metadata["status"] = JobStatus.FAILED.value
@@ -196,7 +215,30 @@ class JobManager:
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
 
-    def _collect_artifacts(self, job_dir: Path, args: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _snapshot_artifacts(self, args: Dict[str, Any]) -> Dict[str, tuple[int, int]]:
+        output_dir = args.get("output_dir")
+        if not output_dir:
+            return {}
+        root = Path(output_dir)
+        if not root.is_dir():
+            return {}
+        snapshot = {}
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".csv", ".json", ".fasta", ".fa"}:
+                continue
+            try:
+                stat = path.stat()
+                snapshot[str(path.resolve())] = (stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                continue
+        return snapshot
+
+    def _collect_artifacts(
+        self,
+        job_dir: Path,
+        args: Dict[str, Any],
+        before: Optional[Dict[str, tuple[int, int]]] = None,
+    ) -> List[Dict[str, Any]]:
         artifacts = []
         candidates = []
         output_dir = args.get("output_dir")
@@ -206,13 +248,20 @@ class JobManager:
                 candidates.extend(
                     path for path in root.rglob("*")
                     if path.is_file() and path.suffix.lower() in {".csv", ".json", ".fasta", ".fa"}
+                    and (
+                        before is None
+                        or str(path.resolve()) not in before
+                        or before[str(path.resolve())] != (
+                            path.stat().st_size, path.stat().st_mtime_ns
+                        )
+                    )
                 )
         for pattern in ("*.json", "*.csv", "*.fasta", "*.fa"):
             candidates.extend(job_dir.glob(pattern))
         seen = set()
         for path in candidates:
             resolved = path.resolve()
-            if resolved in seen:
+            if resolved in seen or resolved.name == "metadata.json":
                 continue
             seen.add(resolved)
             try:
@@ -241,6 +290,9 @@ class JobManager:
         }
 
         if metadata["status"] == JobStatus.FAILED.value:
+            result["error"] = metadata.get("error")
+        if metadata.get("orphaned"):
+            result["orphaned"] = True
             result["error"] = metadata.get("error")
         if metadata.get("artifacts"):
             result["artifacts"] = metadata["artifacts"]
@@ -277,7 +329,10 @@ class JobManager:
                 return {"status": "error", "error": f"Failed to read output file: {e}"}
         else:
             # Try to find any output files in the job directory
-            output_files = list(job_dir.glob("*.json")) + list(job_dir.glob("*.csv"))
+            output_files = [
+                path for path in job_dir.glob("*")
+                if path.suffix in {".json", ".csv"} and path.name != "metadata.json"
+            ]
             if output_files:
                 try:
                     output_file = output_files[0]

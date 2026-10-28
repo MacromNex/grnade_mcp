@@ -166,6 +166,12 @@ def analyze_rna_structure(
         )
         if result.get("success") is False:
             return _error(result.get("error", "Structure analysis failed"))
+        if result.get("status") == "partial":
+            return {
+                "status": "partial",
+                "message": result.get("message"),
+                **{k: v for k, v in result.items() if k not in {"status", "message"}},
+            }
         if result.get("validation") and not result["validation"].get("is_valid", True):
             return _error(result["validation"].get("message", "Invalid structure"))
         return {"status": "success", **result}
@@ -183,6 +189,7 @@ def analyze_rna_structure(
 def evaluate_rna_sequences(
     sequences: Union[List[str], str],
     target_structure: str,
+    native_sequence: Optional[str] = None,
     output_file: Optional[str] = None,
     use_basic_stats: bool = True,
     verbose: bool = True
@@ -196,6 +203,7 @@ def evaluate_rna_sequences(
     Args:
         sequences: List of RNA sequences or comma-separated string
         target_structure: Target secondary structure in dot-bracket notation
+        native_sequence: Optional native sequence for SHAPE consistency
         output_file: Optional path to save results as CSV
         use_basic_stats: Whether to use basic statistics mode
         verbose: Include detailed evaluation output
@@ -217,9 +225,9 @@ def evaluate_rna_sequences(
         result = run_rna_evaluation(
             sequences=sequences,
             target_structure=target_structure,
+            native_sequence=native_sequence,
             output_file=output_file,
-            use_basic_stats=use_basic_stats,
-            verbose=verbose
+            config={"use_basic_stats": use_basic_stats, "verbose": verbose},
         )
         advanced = bool(result.get("advanced_evaluation_used", False))
         rows = []
@@ -301,6 +309,8 @@ def submit_rna_inverse_design(
         return _error("n_designs must not exceed 1000")
     if mode == "2d" and not secondary_structure:
         return _error("secondary_structure is required for 2d mode")
+    if mode == "2d" and not native_seq:
+        return _error("native_seq is required for 2d mode")
     if mode == "3d" and not pdb_file:
         return _error("pdb_file is required for 3d mode")
     if pdb_file and not Path(pdb_file).is_file():
@@ -401,7 +411,7 @@ def submit_batch_rna_pipeline(
         "n_designs_per_target": n_designs_per_target,
         "no_evaluation": not enable_evaluation,
         "no_filtering": not enable_filtering,
-        "max_results_per_target": max_results_per_target
+        "max_results_per_target": max_results_per_target,
     }
     args["output_dir"] = str(resolved_output)
 
@@ -411,18 +421,27 @@ def submit_batch_rna_pipeline(
         args["pdb_dir"] = pdb_dir
     elif targets:
         import csv
+        import re as _re
         resolved_output.mkdir(parents=True, exist_ok=True)
         target_file = resolved_output / "targets.csv"
-        fieldnames = ["target_name", "pdb_file", "secondary_structure", "mode", "description"]
+        fieldnames = [
+            "target_name", "pdb_file", "secondary_structure", "mode",
+            "native_seq", "partial_seq", "description",
+        ]
         with target_file.open("w", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=fieldnames)
             writer.writeheader()
             for item in targets:
+                name = item.get("name") or item.get("target_name")
+                if not isinstance(name, str) or not _re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+                    raise ValueError("target names may contain only letters, digits, dot, underscore, hyphen")
                 writer.writerow({
-                    "target_name": item.get("name") or item.get("target_name"),
+                    "target_name": name,
                     "pdb_file": item.get("pdb_file", ""),
                     "secondary_structure": item.get("secondary_structure", ""),
                     "mode": item.get("mode", "2d"),
+                    "native_seq": item.get("native_seq", ""),
+                    "partial_seq": item.get("partial_seq", ""),
                     "description": item.get("description", ""),
                 })
         args["targets_file"] = str(target_file)
@@ -478,6 +497,16 @@ def submit_batch_rna_evaluation(
         return _error("sequences_list and target_structures must have equal length")
     if any(not group for group in sequences_list):
         return _error("Each sequence set must be non-empty")
+    if sequence_names is not None:
+        if len(sequence_names) != len(sequences_list):
+            return _error("sequence_names must match sequences_list length")
+        if any(
+            not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
+            for name in sequence_names
+        ):
+            return _error(
+                "sequence_names may contain only letters, digits, dot, underscore, hyphen"
+            )
     try:
         resolved_output = _resolve_output_dir(output_dir)
     except ValueError as exc:
@@ -504,7 +533,8 @@ def submit_batch_rna_evaluation(
     args = {
         "batch_file": batch_file,
         "output_dir": str(resolved_output),
-        "use_basic_stats": use_basic_stats,
+        "basic_only": use_basic_stats,
+        "target_structure": target_structures[0],
     }
 
     return job_manager.submit_job(

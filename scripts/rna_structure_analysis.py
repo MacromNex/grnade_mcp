@@ -373,14 +373,18 @@ def run_rna_structure_analysis(
             if config["verbose"]:
                 print(f"📝 Analyzing provided structure: {target_structure}")
         elif pdb_file and not predict_structure:
-            target_structure = None
-            results["validation"] = {
-                "is_valid": True,
-                "message": "PDB parsed successfully; no secondary structure supplied",
-            }
+            if pdb_residue_count == 0 or not pdb_sequence:
+                return {
+                    "success": False,
+                    "error": "PDB contains no RNA residues",
+                    "error_type": "ValueError",
+                    "validation": {"is_valid": False},
+                    "config_used": config,
+                    "metadata": {"timestamp": datetime.now().isoformat()},
+                }
             results["metadata"] = {
                 "structure": None,
-                "analysis_complete": True,
+                "analysis_complete": False,
                 "pdb_file": str(pdb_file),
                 "pdb_residue_count": pdb_residue_count,
                 "pdb_sequence": pdb_sequence,
@@ -388,6 +392,8 @@ def run_rna_structure_analysis(
             }
             return {
                 **results,
+                "status": "partial",
+                "message": "PDB parsed; provide secondary_structure for structural statistics",
                 "config_used": config,
                 "output_file": None,
             }
@@ -422,6 +428,15 @@ def run_rna_structure_analysis(
                 }
             elif config["verbose"]:
                 print("✅ Structure validation passed")
+            if sequence and len(sequence) != len(target_structure):
+                return {
+                    "success": False,
+                    "error": "Sequence and secondary structure lengths differ",
+                    "error_type": "ValueError",
+                    "validation": results["validation"],
+                    "config_used": config,
+                    "metadata": {"timestamp": datetime.now().isoformat()},
+                }
 
         # Analyze structure properties
         if config["include_statistics"]:
