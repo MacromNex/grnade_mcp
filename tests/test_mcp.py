@@ -6,8 +6,9 @@ from pathlib import Path
 
 # Add the scripts and src directories to the Python path
 SCRIPT_DIR = Path(__file__).parent
-SCRIPTS_DIR = SCRIPT_DIR / "scripts"
-SRC_DIR = SCRIPT_DIR / "src"
+PROJECT_ROOT = SCRIPT_DIR.parent
+SCRIPTS_DIR = PROJECT_ROOT / "scripts"
+SRC_DIR = PROJECT_ROOT / "src"
 
 sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -20,11 +21,17 @@ def test_analyze_rna_structure():
     print("🧪 Testing RNA structure analysis...")
 
     # Test 1: Analyze secondary structure
-    result = server.analyze_rna_structure.fn(secondary_structure="(((...)))")
+    result = server.analyze_rna_structure.fn(
+        secondary_structure="(((...)))", verbose=False
+    )
+    assert result["status"] == "success"
     print(f"✅ Structure analysis: {result['status']}")
 
     # Test 2: Predict structure from sequence
-    result = server.analyze_rna_structure.fn(sequence="GGGAAACCC", predict_structure=True)
+    result = server.analyze_rna_structure.fn(
+        sequence="GGGAAACCC", predict_structure=True, verbose=False
+    )
+    assert result["status"] == "success"
     print(f"✅ Structure prediction: {result['status']}")
 
     print()
@@ -37,7 +44,12 @@ def test_evaluate_rna_sequences():
     sequences = ["GGGAAACCC", "AUCGAUCG"]
     target_structure = "(((...)))"
 
-    result = server.evaluate_rna_sequences.fn(sequences, target_structure, use_basic_stats=True)
+    result = server.evaluate_rna_sequences.fn(
+        sequences, target_structure, use_basic_stats=True, verbose=False
+    )
+    assert result["status"] == "success"
+    assert result["advanced_evaluation_used"] is False
+    assert all(row["openknot_score"] is None for row in result["results"])
     print(f"✅ Sequence evaluation: {result['status']}")
 
     print()
@@ -50,6 +62,7 @@ def test_validate_rna_inputs():
         sequence="GGGAAACCC",
         secondary_structure="(((...)))"
     )
+    assert result["status"] == "success"
     print(f"✅ Input validation: {result['status']}")
 
     print()
@@ -59,6 +72,7 @@ def test_get_example_data():
     print("🧪 Testing example data...")
 
     result = server.get_example_data.fn()
+    assert result["status"] == "success"
     print(f"✅ Example data: {result['status']}")
 
     print()

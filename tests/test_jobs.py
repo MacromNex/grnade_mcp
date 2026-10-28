@@ -7,7 +7,8 @@ from pathlib import Path
 
 # Add the src directory to Python path
 SCRIPT_DIR = Path(__file__).parent
-SRC_DIR = SCRIPT_DIR / "src"
+PROJECT_ROOT = SCRIPT_DIR.parent
+SRC_DIR = PROJECT_ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
 
 from jobs.manager import job_manager
@@ -17,7 +18,7 @@ def test_job_lifecycle():
     print("🧪 Testing job lifecycle...")
 
     # Test 1: Submit a job
-    script_path = str(SCRIPT_DIR / "scripts" / "rna_structure_analysis.py")
+    script_path = str(PROJECT_ROOT / "scripts" / "rna_structure_analysis.py")
     args = {
         "secondary_structure": "(((...)))",
         "verbose": True

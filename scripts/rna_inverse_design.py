@@ -35,15 +35,30 @@ from datetime import datetime
 # ==============================================================================
 DEFAULT_CONFIG = {
     "model_checkpoint": "gRNAde_drop3d@0.75_maxlen@500.h5",
+    "model_path": None,
+    "native_seq": None,
     "mode": "2d",  # "2d" or "3d"
-    "total_samples": 1000,
+    "total_samples": 32,
     "n_samples": 32,
-    "n_pass": 100,
+    "n_pass": 32,
     "temperature_min": 0.1,
     "temperature_max": 1.0,
-    "pass_threshold": 80,
     "seed": 42,
-    "device": "cpu"  # or "cuda" if available
+    "device": "cpu",
+    "node_in_dim": (15, 4),
+    "node_h_dim": (128, 16),
+    "edge_in_dim": (132, 3),
+    "edge_h_dim": (64, 4),
+    "num_layers": 4,
+    "drop_rate": 0.5,
+    "out_dim": 4,
+    "radius": 0.0,
+    "top_k": 32,
+    "num_rbf": 32,
+    "num_posenc": 32,
+    "max_num_conformers": 1,
+    "noise_scale": 0.1,
+    "drop_prob_3d": 0.75,
 }
 
 # ==============================================================================
@@ -90,7 +105,11 @@ def get_repo_imports():
     from pathlib import Path
 
     # Add repo to path
-    repo_path = Path(__file__).parent.parent / "repo" / "geometric-rna-design"
+    repo_path = Path(
+        os.environ.get("GRNADE_REPO_PATH", Path(__file__).parent.parent / "repo" / "geometric-rna-design")
+    )
+    if not repo_path.is_dir():
+        raise ImportError(f"gRNAde repository not found: {repo_path}")
     sys.path.insert(0, str(repo_path))
 
     try:
@@ -118,87 +137,135 @@ def get_repo_imports():
                          f"Make sure repo is at: {repo_path}")
 
 
+def _find_model_path(config: Dict[str, Any]) -> Path:
+    mcp_root = Path(__file__).parent.parent
+    configured = config.get("model_path") or config["model_checkpoint"]
+    candidates = [Path(configured)]
+    if not Path(configured).is_absolute():
+        candidates += [
+            mcp_root / "models" / configured,
+            mcp_root / "checkpoints" / configured,
+            mcp_root / "examples" / "data" / configured,
+            Path(os.environ["GRNADE_MODELS_DIR"]) / configured
+            if os.environ.get("GRNADE_MODELS_DIR") else None,
+            Path(os.environ.get("GRNADE_REPO_PATH", mcp_root / "repo" / "geometric-rna-design"))
+            / "checkpoints"
+            / configured,
+        ]
+    for candidate in candidates:
+        if candidate is not None and candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(f"Model checkpoint not found. Tried: {[str(p) for p in candidates]}")
+
+
 def load_model_checkpoint(config: Dict[str, Any]):
     """Load gRNAde model from checkpoint."""
     imports = get_repo_imports()
-
-    # Model checkpoint path
-    script_dir = Path(__file__).parent
-    mcp_root = script_dir.parent
-
-    # Try multiple possible locations
-    possible_paths = [
-        mcp_root / "models" / config["model_checkpoint"],
-        mcp_root / "repo" / "geometric-rna-design" / "models" / config["model_checkpoint"],
-        Path(config["model_checkpoint"])  # If absolute path provided
-    ]
-
-    model_path = None
-    for path in possible_paths:
-        if path.exists():
-            model_path = path
-            break
-
-    if model_path is None:
-        raise FileNotFoundError(
-            f"Model checkpoint not found. Tried: {[str(p) for p in possible_paths]}"
-        )
+    model_path = _find_model_path(config)
 
     # Load model
     device = torch.device(config.get("device", "cpu"))
     model = imports["gRNAde"](
-        model_path=str(model_path),
-        device=device,
-        num_layers=20,  # Default from repo
-        model_type=config["mode"]
+        node_in_dim=tuple(config["node_in_dim"]),
+        node_h_dim=tuple(config["node_h_dim"]),
+        edge_in_dim=tuple(config["edge_in_dim"]),
+        edge_h_dim=tuple(config["edge_h_dim"]),
+        num_layers=config["num_layers"],
+        drop_rate=config["drop_rate"],
+        out_dim=config["out_dim"],
     )
+    state = torch.load(model_path, map_location="cpu")
+    model.load_state_dict(state)
+    model = model.to(device)
+    model.eval()
 
     return model, imports
 
 
-def sample_sequences(model, featurizer, structure_data, config: Dict[str, Any]):
+def build_featurizer(imports, config: Dict[str, Any]):
+    return imports["RNAGraphFeaturizer"](
+        split="test" if config["mode"] == "3d" else "test_2d",
+        radius=config["radius"],
+        top_k=config["top_k"],
+        num_rbf=config["num_rbf"],
+        num_posenc=config["num_posenc"],
+        max_num_conformers=config["max_num_conformers"],
+        noise_scale=config["noise_scale"],
+        drop_prob_3d=config["drop_prob_3d"],
+        device=config.get("device", "cpu"),
+    )
+
+
+def prepare_structure_data(
+    imports,
+    featurizer,
+    config: Dict[str, Any],
+    pdb_file: Optional[Path],
+):
+    if config["mode"] == "3d":
+        _, raw_data = featurizer.featurize_from_pdb_file(str(pdb_file))
+        return raw_data
+    native_seq = config.get("native_seq")
+    if not native_seq:
+        raise ValueError("native_seq is required for 2d mode")
+    if len(native_seq) != len(config["secondary_structure"]):
+        raise ValueError("native_seq length must match secondary_structure length")
+    return {
+        "sequence": native_seq,
+        "coords_list": [torch.ones(len(native_seq), 3, 3) * FILL_VALUE],
+        "sec_struct_list": [config["secondary_structure"]],
+    }
+
+
+def create_partial_bias(partial_seq: str, featurizer, device, out_dim: int):
+    if not partial_seq:
+        return None
+    if len(partial_seq) != len(partial_seq):
+        raise ValueError("Invalid partial sequence")
+    tokens = [
+        featurizer.letter_to_num[residue]
+        if residue in featurizer.letter_to_num and residue != "_"
+        else len(featurizer.letter_to_num) - 1
+        for residue in partial_seq
+    ]
+    bias = F.one_hot(
+        torch.as_tensor(tokens, device=device, dtype=torch.long),
+        num_classes=out_dim + 1,
+    ).float()[:, :-1] * 100.0
+    return bias
+
+
+def sample_sequences(model, featurizer, raw_data, config: Dict[str, Any], partial_seq=None):
     """Sample RNA sequences using the model."""
     device = torch.device(config.get("device", "cpu"))
-
-    # Prepare data
-    data = featurizer(structure_data).to(device)
-
+    data = featurizer(raw_data).to(device)
+    bias = create_partial_bias(partial_seq, featurizer, device, model.out_dim)
     sequences = []
     perplexities = []
-
-    for pass_idx in range(config["n_pass"]):
-        # Sample temperature
+    remaining = config["n_pass"]
+    while remaining > 0:
         temperature = np.random.uniform(
             config["temperature_min"],
             config["temperature_max"]
         )
-
-        # Generate sequences for this pass
-        with torch.no_grad():
-            logits = model(data)
-
-            # Apply temperature
-            logits = logits / temperature
-
-            # Sample sequences
-            probs = F.softmax(logits, dim=-1)
-            sampled_indices = torch.multinomial(probs.view(-1, probs.size(-1)), 1)
-            sampled_indices = sampled_indices.view(probs.shape[:-1])
-
-            # Convert to sequences
-            seq_length = sampled_indices.size(0)
-            for i in range(min(config["n_samples"], seq_length)):
-                indices = sampled_indices[:, i] if len(sampled_indices.shape) > 1 else sampled_indices
-                sequence = ''.join([NUM_TO_LETTER[idx.item()] for idx in indices])
-
-                # Calculate perplexity
-                log_probs = F.log_softmax(logits, dim=-1)
-                perplexity = torch.exp(-log_probs.mean()).item()
-
-                sequences.append(sequence)
-                perplexities.append(perplexity)
-
-    return sequences[:config["total_samples"]], perplexities[:config["total_samples"]]
+        batch_size = min(config["n_samples"], remaining)
+        kwargs = {"return_logits": True}
+        if bias is not None:
+            kwargs["logit_bias"] = bias
+        samples, logits = model.sample(data, batch_size, temperature, **kwargs)
+        n_nodes = logits.shape[1]
+        perplexity = torch.exp(
+            F.cross_entropy(
+                logits.view(batch_size * n_nodes, model.out_dim),
+                samples.view(batch_size * n_nodes).long(),
+                reduction="none",
+            ).view(batch_size, n_nodes).mean(dim=1)
+        ).cpu().numpy()
+        for sample, value in zip(samples.cpu().numpy(), perplexity):
+            sequences.append("".join(NUM_TO_LETTER[int(num)] for num in sample))
+            perplexities.append(float(value))
+        remaining -= batch_size
+    return sequences, perplexities
 
 
 # ==============================================================================
@@ -207,6 +274,7 @@ def sample_sequences(model, featurizer, structure_data, config: Dict[str, Any]):
 def run_rna_inverse_design(
     pdb_file: Optional[Union[str, Path]] = None,
     secondary_structure: Optional[str] = None,
+    native_seq: Optional[str] = None,
     partial_seq: Optional[str] = None,
     mode: str = "2d",
     output_dir: Optional[Union[str, Path]] = None,
@@ -244,6 +312,8 @@ def run_rna_inverse_design(
     # Setup configuration
     config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
     config["mode"] = mode
+    config["secondary_structure"] = secondary_structure
+    config["native_seq"] = native_seq or config.get("native_seq")
 
     # Set seed for reproducibility
     set_seed(config["seed"])
@@ -253,41 +323,49 @@ def run_rna_inverse_design(
         raise ValueError("PDB file required for 3d mode")
     if mode == "2d" and secondary_structure is None:
         raise ValueError("Secondary structure required for 2d mode")
+    if mode == "2d" and not config["native_seq"]:
+        raise ValueError("native_seq is required for 2d mode")
+    if secondary_structure is not None:
+        valid, message = _validate_structure(secondary_structure)
+        if not valid:
+            raise ValueError(message)
+    if partial_seq and secondary_structure and len(partial_seq) != len(secondary_structure):
+        raise ValueError("partial_seq length must match secondary_structure length")
+    if config["n_pass"] < 1 or config["total_samples"] < 1:
+        raise ValueError("n_pass and total_samples must be positive")
 
     # Load model and imports
     model, imports = load_model_checkpoint(config)
-    featurizer = imports["RNAGraphFeaturizer"]()
+    featurizer = build_featurizer(imports, config)
 
     # Prepare structure data
-    if mode == "3d":
-        # For 3D mode, we need to load PDB data
-        # This is simplified - the full implementation would use pdb_to_tensor
-        pdb_file = Path(pdb_file)
-        if not pdb_file.exists():
-            raise FileNotFoundError(f"PDB file not found: {pdb_file}")
-
-        # Placeholder for PDB data - would need full featurizer implementation
-        structure_data = {
-            "pdb_path": str(pdb_file),
-            "mode": "3d"
-        }
-    else:
-        # For 2D mode, use secondary structure
-        structure_data = {
-            "secondary_structure": secondary_structure,
-            "mode": "2d"
-        }
+    pdb_path = Path(pdb_file).resolve() if pdb_file else None
+    if pdb_path is not None and not pdb_path.is_file():
+        raise FileNotFoundError(f"PDB file not found: {pdb_path}")
+    raw_data = prepare_structure_data(imports, featurizer, config, pdb_path)
 
     try:
         # Generate sequences
-        sequences, perplexities = sample_sequences(model, featurizer, structure_data, config)
+        sequences, perplexities = sample_sequences(
+            model, featurizer, raw_data, config, partial_seq=partial_seq
+        )
+        if not sequences:
+            raise RuntimeError("Model returned no sequences")
+        if any(len(sequence) != len(sequences[0]) for sequence in sequences):
+            raise RuntimeError("Generated sequences have inconsistent lengths")
+        if any(set(sequence) - set("ACGU") for sequence in sequences):
+            raise RuntimeError("Generated sequences contain invalid nucleotides")
+        if partial_seq:
+            for sequence in sequences:
+                for expected, actual in zip(partial_seq, sequence):
+                    if expected != "_" and expected != actual:
+                        raise RuntimeError("Generated sequence violates partial_seq constraint")
 
         # Prepare results
         results_df = pd.DataFrame({
             "sequence": sequences,
             "perplexity": perplexities,
-            "temperature": [np.random.uniform(config["temperature_min"], config["temperature_max"])
-                           for _ in sequences],
+            "temperature": [config["temperature_min"]] * len(sequences),
             "seed": [config["seed"]] * len(sequences),
             "mode": [mode] * len(sequences),
             "length": [len(seq) for seq in sequences]
@@ -306,6 +384,7 @@ def run_rna_inverse_design(
             results_df.to_csv(output_path, index=False)
 
         return {
+            "success": True,
             "sequences": sequences,
             "perplexities": perplexities,
             "results_df": results_df,
@@ -314,7 +393,9 @@ def run_rna_inverse_design(
             "metadata": {
                 "mode": mode,
                 "num_sequences": len(sequences),
-                "pdb_file": str(pdb_file) if pdb_file else None,
+                "pdb_file": str(pdb_path) if pdb_path else None,
+                "native_seq": config["native_seq"] if mode == "2d" else None,
+                "model_path": str(_find_model_path(config)),
                 "secondary_structure": secondary_structure,
                 "timestamp": datetime.now().isoformat()
             }
@@ -334,6 +415,12 @@ def run_rna_inverse_design(
         }
 
 
+def _validate_structure(structure: str) -> tuple[bool, str]:
+    from rna_structure_analysis import validate_dotbracket
+
+    return validate_dotbracket(structure)
+
+
 # ==============================================================================
 # CLI Interface
 # ==============================================================================
@@ -344,14 +431,17 @@ def main():
     )
     parser.add_argument('--pdb', help='PDB file path (required for 3d mode)')
     parser.add_argument('--secondary_structure', help='Secondary structure in dot-bracket notation (required for 2d mode)')
+    parser.add_argument('--native_seq', help='Native/reference sequence (required for 2d mode)')
     parser.add_argument('--partial_seq', help='Partial sequence constraints')
     parser.add_argument('--mode', choices=['2d', '3d'], default='2d', help='Design mode')
     parser.add_argument('--output_dir', help='Output directory')
+    parser.add_argument('--model_path', help='Model checkpoint path')
     parser.add_argument('--config', help='Config file (JSON)')
 
     # Model parameters
     parser.add_argument('--total_samples', type=int, help='Total number of sequences to generate')
     parser.add_argument('--n_pass', type=int, help='Number of passes')
+    parser.add_argument('--n_samples', type=int, help='Number of samples per batch')
     parser.add_argument('--temperature_min', type=float, help='Minimum temperature')
     parser.add_argument('--temperature_max', type=float, help='Maximum temperature')
     parser.add_argument('--seed', type=int, help='Random seed')
@@ -366,7 +456,7 @@ def main():
 
     # Prepare arguments
     kwargs = {}
-    for arg in ['total_samples', 'n_pass', 'temperature_min', 'temperature_max', 'seed']:
+    for arg in ['total_samples', 'n_pass', 'n_samples', 'temperature_min', 'temperature_max', 'seed', 'model_path']:
         value = getattr(args, arg)
         if value is not None:
             kwargs[arg] = value
@@ -375,6 +465,7 @@ def main():
     result = run_rna_inverse_design(
         pdb_file=args.pdb,
         secondary_structure=args.secondary_structure,
+        native_seq=args.native_seq,
         partial_seq=args.partial_seq,
         mode=args.mode,
         output_dir=args.output_dir,

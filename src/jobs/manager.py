@@ -4,6 +4,9 @@ import uuid
 import json
 import subprocess
 import threading
+import re
+import signal
+import hashlib
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any, List
@@ -27,6 +30,44 @@ class JobManager:
         self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._running_jobs: Dict[str, subprocess.Popen] = {}
+        self._cancelled_jobs: set[str] = set()
+        self._metadata_lock = threading.RLock()
+        self._reconcile_orphans()
+
+    @staticmethod
+    def _validate_job_id(job_id: str) -> str:
+        """Reject IDs that could escape the jobs directory."""
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+            raise ValueError("job_id must contain only letters, digits, underscore, or hyphen")
+        return job_id
+
+    def _job_dir(self, job_id: str) -> Path:
+        job_id = self._validate_job_id(job_id)
+        path = (self.jobs_dir / job_id).resolve()
+        root = self.jobs_dir.resolve()
+        if path.parent != root:
+            raise ValueError("job_id resolves outside the jobs directory")
+        return path
+
+    def _reconcile_orphans(self) -> None:
+        """Mark jobs left running by a previous manager instance as failed."""
+        for job_dir in self.jobs_dir.iterdir():
+            if not job_dir.is_dir():
+                continue
+            try:
+                metadata = self._load_metadata(job_dir.name)
+            except ValueError:
+                continue
+            if not metadata:
+                continue
+            if metadata.get("status") in {
+                JobStatus.PENDING.value,
+                JobStatus.RUNNING.value,
+            }:
+                metadata["status"] = JobStatus.FAILED.value
+                metadata["error"] = "Job process is no longer owned by this manager"
+                metadata["completed_at"] = datetime.now().isoformat()
+                self._save_metadata(job_dir.name, metadata)
 
     def submit_job(
         self,
@@ -45,7 +86,7 @@ class JobManager:
             Dict with job_id and status
         """
         job_id = str(uuid.uuid4())[:8]
-        job_dir = self.jobs_dir / job_id
+        job_dir = self._job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
 
         # Save job metadata
@@ -76,6 +117,8 @@ class JobManager:
         """Start job execution in background thread."""
         def run_job():
             metadata = self._load_metadata(job_id)
+            if metadata is None:
+                return
             metadata["status"] = JobStatus.RUNNING.value
             metadata["started_at"] = datetime.now().isoformat()
             self._save_metadata(job_id, metadata)
@@ -110,14 +153,23 @@ class JobManager:
                         stdout=log,
                         stderr=subprocess.STDOUT,
                         cwd=str(script_dir.parent),  # Set working directory to project root
-                        env=dict(os.environ, PYTHONPATH=str(script_dir.parent))
+                        env=dict(os.environ, PYTHONPATH=str(script_dir.parent)),
+                        start_new_session=True,
                     )
                     self._running_jobs[job_id] = process
                     process.wait()
 
                 # Update status
-                if process.returncode == 0:
-                    metadata["status"] = JobStatus.COMPLETED.value
+                if job_id in self._cancelled_jobs:
+                    metadata["status"] = JobStatus.CANCELLED.value
+                elif process.returncode == 0:
+                    artifacts = self._collect_artifacts(job_dir, args)
+                    metadata["artifacts"] = artifacts
+                    if args.get("output_dir") and not artifacts:
+                        metadata["status"] = JobStatus.FAILED.value
+                        metadata["error"] = "Job exited successfully but produced no artifacts"
+                    else:
+                        metadata["status"] = JobStatus.COMPLETED.value
                 else:
                     metadata["status"] = JobStatus.FAILED.value
                     metadata["error"] = f"Process exited with code {process.returncode}"
@@ -131,12 +183,50 @@ class JobManager:
                 metadata["completed_at"] = datetime.now().isoformat()
                 self._save_metadata(job_id, metadata)
                 self._running_jobs.pop(job_id, None)
+                self._cancelled_jobs.discard(job_id)
 
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
 
+    @staticmethod
+    def _artifact_entry(path: Path) -> Dict[str, Any]:
+        return {
+            "path": str(path),
+            "size": path.stat().st_size,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+
+    def _collect_artifacts(self, job_dir: Path, args: Dict[str, Any]) -> List[Dict[str, Any]]:
+        artifacts = []
+        candidates = []
+        output_dir = args.get("output_dir")
+        if output_dir:
+            root = Path(output_dir)
+            if root.is_dir():
+                candidates.extend(
+                    path for path in root.rglob("*")
+                    if path.is_file() and path.suffix.lower() in {".csv", ".json", ".fasta", ".fa"}
+                )
+        for pattern in ("*.json", "*.csv", "*.fasta", "*.fa"):
+            candidates.extend(job_dir.glob(pattern))
+        seen = set()
+        for path in candidates:
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                artifacts.append(self._artifact_entry(resolved))
+            except OSError:
+                continue
+        return sorted(artifacts, key=lambda item: item["path"])
+
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
+        try:
+            self._validate_job_id(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
@@ -152,11 +242,17 @@ class JobManager:
 
         if metadata["status"] == JobStatus.FAILED.value:
             result["error"] = metadata.get("error")
+        if metadata.get("artifacts"):
+            result["artifacts"] = metadata["artifacts"]
 
         return result
 
     def get_job_result(self, job_id: str) -> Dict[str, Any]:
         """Get results of a completed job."""
+        try:
+            job_dir = self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
@@ -167,8 +263,9 @@ class JobManager:
                 "error": f"Job not completed. Current status: {metadata['status']}"
             }
 
+        artifacts = metadata.get("artifacts", [])
+
         # Load output
-        job_dir = self.jobs_dir / job_id
         output_file = job_dir / "output.json"
 
         if output_file.exists():
@@ -193,11 +290,20 @@ class JobManager:
                 except Exception as e:
                     return {"status": "error", "error": f"Failed to read output file: {e}"}
             else:
+                if artifacts:
+                    return {
+                        "status": "success",
+                        "result": {"artifacts": artifacts},
+                        "artifacts": artifacts,
+                    }
                 return {"status": "error", "error": "No output files found"}
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
         """Get log output from a job."""
-        job_dir = self.jobs_dir / job_id
+        try:
+            job_dir = self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         log_file = job_dir / "job.log"
 
         if not log_file.exists():
@@ -220,13 +326,31 @@ class JobManager:
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         """Cancel a running job."""
+        try:
+            self._validate_job_id(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         if job_id in self._running_jobs:
             try:
-                self._running_jobs[job_id].terminate()
+                self._cancelled_jobs.add(job_id)
+                process = self._running_jobs[job_id]
+                try:
+                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        process.kill()
+                    process.wait(timeout=5)
                 metadata = self._load_metadata(job_id)
                 if metadata:
                     metadata["status"] = JobStatus.CANCELLED.value
                     metadata["completed_at"] = datetime.now().isoformat()
+                    metadata["error"] = None
                     self._save_metadata(job_id, metadata)
                 return {"status": "success", "message": f"Job {job_id} cancelled"}
             except Exception as e:
@@ -242,6 +366,12 @@ class JobManager:
 
     def list_jobs(self, status: Optional[str] = None) -> Dict[str, Any]:
         """List all jobs, optionally filtered by status."""
+        valid_statuses = {item.value for item in JobStatus}
+        if status is not None and status not in valid_statuses:
+            return {
+                "status": "error",
+                "error": f"Invalid status: {status}. Expected one of {sorted(valid_statuses)}",
+            }
         jobs = []
         try:
             for job_dir in self.jobs_dir.iterdir():
@@ -268,20 +398,32 @@ class JobManager:
     def _save_metadata(self, job_id: str, metadata: Dict):
         """Save job metadata to disk."""
         try:
-            meta_file = self.jobs_dir / job_id / "metadata.json"
+            meta_file = self._job_dir(job_id) / "metadata.json"
             meta_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(meta_file, 'w') as f:
-                json.dump(metadata, f, indent=2)
+            with self._metadata_lock:
+                temp_file = meta_file.with_suffix(
+                    f".json.tmp-{os.getpid()}-{threading.get_ident()}"
+                )
+                with open(temp_file, 'w') as f:
+                    json.dump(metadata, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_file, meta_file)
+        except ValueError:
+            raise
         except Exception as e:
             print(f"Failed to save metadata for job {job_id}: {e}")
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         """Load job metadata from disk."""
         try:
-            meta_file = self.jobs_dir / job_id / "metadata.json"
-            if meta_file.exists():
-                with open(meta_file) as f:
-                    return json.load(f)
+            meta_file = self._job_dir(job_id) / "metadata.json"
+            with self._metadata_lock:
+                if meta_file.exists():
+                    with open(meta_file) as f:
+                        return json.load(f)
+        except ValueError:
+            raise
         except Exception as e:
             print(f"Failed to load metadata for job {job_id}: {e}")
         return None

@@ -129,8 +129,8 @@ Use submit_batch_rna_pipeline with targets_file "targets.csv" and output_dir "re
 
 ```bash
 # Run tests
-mamba run -p ./env python test_mcp.py
-mamba run -p ./env python test_jobs.py
+mamba run -p ./env python tests/test_mcp.py
+mamba run -p ./env python tests/test_jobs.py
 
 # Test server
 mamba run -p ./env python src/server.py --help
@@ -147,6 +147,7 @@ Analyze RNA secondary structure properties and statistics. **Fully independent t
 **Parameters:**
 - `secondary_structure` (str, optional): Secondary structure in dot-bracket notation
 - `sequence` (str, optional): RNA sequence for prediction
+- `pdb_file` (str, optional): PDB file to analyze
 - `predict_structure` (bool, optional): Whether to predict structure from sequence
 - `output_file` (str, optional): Path to save results as JSON
 - `verbose` (bool, optional): Include detailed output
@@ -158,7 +159,8 @@ analyze_rna_structure(sequence="GGGAAACCC", predict_structure=True)
 ```
 
 ### evaluate_rna_sequences
-Evaluate RNA sequences using computational metrics. **Graceful fallback** to basic statistics when models unavailable.
+Evaluate RNA sequences using computational metrics. When models are unavailable,
+basic statistics remain available and model-based scores are returned as `null`.
 
 **Parameters:**
 - `sequences` (List[str] or str): RNA sequences or comma-separated string
@@ -242,8 +244,7 @@ src/
 ├── jobs/
 │   ├── __init__.py
 │   └── manager.py                # Job management system
-├── test_mcp.py                   # MCP tools tests
-└── test_jobs.py                  # Job system tests
+├── tests/                        # Contract and job tests
 
 jobs/                             # Job execution directory
 ├── <job_id>/                    # Individual job directories
@@ -297,10 +298,10 @@ All submit operations return a `job_id` for tracking:
 
 ```bash
 # Test all MCP tools
-mamba run -p ./env python test_mcp.py
+mamba run -p ./env python tests/test_mcp.py
 
 # Test job management
-mamba run -p ./env python test_jobs.py
+mamba run -p ./env python tests/test_jobs.py
 
 # Test server startup
 mamba run -p ./env python src/server.py --help
@@ -309,7 +310,7 @@ mamba run -p ./env python src/server.py --help
 ## Features
 
 - **Robust Job Management**: Persistent jobs, real-time monitoring, cancellation support
-- **Graceful Degradation**: Works even without full model setup
+- **Explicit Degradation**: Basic statistics are reported with advanced scores set to `null`
 - **Dual API Design**: Sync for fast ops, Submit for long ops
 - **Production Ready**: Comprehensive error handling, structured responses
 - **Well Tested**: 100% automated test coverage

@@ -7,8 +7,11 @@ evaluation, inverse design, and batch processing.
 from fastmcp import FastMCP
 from pathlib import Path
 from typing import Optional, List, Union, Dict, Any
+from datetime import datetime
 import sys
 import json
+import re
+import os
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -21,6 +24,24 @@ from jobs.manager import job_manager
 
 # Create MCP server
 mcp = FastMCP("grnade")
+
+DATA_ROOT = Path("/data1024/macromnex")
+DEFAULT_OUTPUT_ROOT = DATA_ROOT / "tmp" / "grnade_mcp" / "mcp-outputs"
+
+
+def _resolve_output_dir(output_dir: Optional[str]) -> Path:
+    path = Path(output_dir).expanduser() if output_dir else (
+        DEFAULT_OUTPUT_ROOT / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    )
+    path = path.resolve()
+    data_root = DATA_ROOT.resolve()
+    if path != data_root and data_root not in path.parents:
+        raise ValueError(f"output_dir must be under {data_root}")
+    return path
+
+
+def _error(message: str) -> dict:
+    return {"status": "error", "error": message}
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -104,6 +125,7 @@ def list_jobs(status: Optional[str] = None) -> dict:
 def analyze_rna_structure(
     secondary_structure: Optional[str] = None,
     sequence: Optional[str] = None,
+    pdb_file: Optional[str] = None,
     predict_structure: bool = False,
     output_file: Optional[str] = None,
     verbose: bool = True
@@ -118,6 +140,7 @@ def analyze_rna_structure(
     Args:
         secondary_structure: Secondary structure in dot-bracket notation
         sequence: RNA sequence (for structure prediction)
+        pdb_file: Optional PDB file whose RNA sequence is analyzed
         predict_structure: Whether to predict structure from sequence
         output_file: Optional path to save results as JSON
         verbose: Include detailed analysis output
@@ -136,10 +159,15 @@ def analyze_rna_structure(
         result = run_rna_structure_analysis(
             secondary_structure=secondary_structure,
             sequence=sequence,
+            pdb_file=pdb_file,
             predict_structure=predict_structure,
             output_file=output_file,
             verbose=verbose
         )
+        if result.get("success") is False:
+            return _error(result.get("error", "Structure analysis failed"))
+        if result.get("validation") and not result["validation"].get("is_valid", True):
+            return _error(result["validation"].get("message", "Invalid structure"))
         return {"status": "success", **result}
     except ImportError as e:
         return {"status": "error", "error": f"Failed to import script: {e}"}
@@ -193,7 +221,25 @@ def evaluate_rna_sequences(
             use_basic_stats=use_basic_stats,
             verbose=verbose
         )
-        return {"status": "success", **result}
+        advanced = bool(result.get("advanced_evaluation_used", False))
+        rows = []
+        for row in result.get("rows", []):
+            converted = dict(row)
+            for key in (
+                "openknot_score",
+                "sc_score_ribonanzanet",
+                "sc_score_ribonanzanet_ss",
+            ):
+                converted[key] = row.get(key) if advanced else None
+            rows.append(converted)
+        return {
+            "status": "success",
+            "results": rows,
+            "summary_stats": result.get("summary_stats", {}),
+            "advanced_evaluation_used": advanced,
+            "output_file": result.get("output_file"),
+            "metadata": result.get("metadata", {}),
+        }
     except ImportError as e:
         return {"status": "error", "error": f"Failed to import script: {e}"}
     except FileNotFoundError as e:
@@ -213,6 +259,7 @@ def submit_rna_inverse_design(
     pdb_file: Optional[str] = None,
     mode: str = "2d",
     n_designs: int = 10,
+    native_seq: Optional[str] = None,
     partial_seq: Optional[str] = None,
     temperature_min: float = 0.1,
     temperature_max: float = 1.0,
@@ -246,23 +293,45 @@ def submit_rna_inverse_design(
         submit_rna_inverse_design(secondary_structure="(((...)))", mode="2d", n_designs=20)
         submit_rna_inverse_design(pdb_file="structure.pdb", mode="3d", n_designs=50)
     """
+    if mode not in {"2d", "3d"}:
+        return _error("mode must be '2d' or '3d'")
+    if not isinstance(n_designs, int) or isinstance(n_designs, bool) or n_designs < 1:
+        return _error("n_designs must be a positive integer")
+    if n_designs > 1000:
+        return _error("n_designs must not exceed 1000")
+    if mode == "2d" and not secondary_structure:
+        return _error("secondary_structure is required for 2d mode")
+    if mode == "3d" and not pdb_file:
+        return _error("pdb_file is required for 3d mode")
+    if pdb_file and not Path(pdb_file).is_file():
+        return _error(f"PDB file not found: {pdb_file}")
+    if not (0.0 < temperature_min <= temperature_max):
+        return _error("temperatures must satisfy 0 < temperature_min <= temperature_max")
+    try:
+        resolved_output = _resolve_output_dir(output_dir)
+    except ValueError as exc:
+        return _error(str(exc))
+
     script_path = str(SCRIPTS_DIR / "rna_inverse_design.py")
 
     args = {
         "mode": mode,
-        "n_designs": n_designs,
+        "total_samples": n_designs,
+        "n_pass": n_designs,
+        "n_samples": min(n_designs, 32),
         "temperature_min": temperature_min,
-        "temperature_max": temperature_max
+        "temperature_max": temperature_max,
+        "output_dir": str(resolved_output),
     }
 
     if secondary_structure:
         args["secondary_structure"] = secondary_structure
     if pdb_file:
-        args["pdb_file"] = pdb_file
+        args["pdb"] = pdb_file
+    if native_seq:
+        args["native_seq"] = native_seq
     if partial_seq:
         args["partial_seq"] = partial_seq
-    if output_dir:
-        args["output_dir"] = output_dir
 
     return job_manager.submit_job(
         script_path=script_path,
@@ -275,7 +344,7 @@ def submit_rna_inverse_design(
 def submit_batch_rna_pipeline(
     targets_file: Optional[str] = None,
     pdb_dir: Optional[str] = None,
-    targets: Optional[List[str]] = None,
+    targets: Optional[List[Dict[str, Any]]] = None,
     output_dir: Optional[str] = None,
     n_designs_per_target: int = 50,
     max_workers: Optional[int] = None,
@@ -309,29 +378,55 @@ def submit_batch_rna_pipeline(
         submit_batch_rna_pipeline(targets_file="targets.csv", output_dir="results/batch")
         submit_batch_rna_pipeline(pdb_dir="structures/", n_designs_per_target=100)
     """
+    if sum(bool(value) for value in (targets_file, pdb_dir, targets)) != 1:
+        return _error("Exactly one of targets_file, pdb_dir, or targets is required")
+    if targets_file and not Path(targets_file).is_file():
+        return _error(f"Targets file not found: {targets_file}")
+    if pdb_dir and not Path(pdb_dir).is_dir():
+        return _error(f"PDB directory not found: {pdb_dir}")
+    if not isinstance(n_designs_per_target, int) or n_designs_per_target < 1:
+        return _error("n_designs_per_target must be a positive integer")
+    if max_workers is not None and (not isinstance(max_workers, int) or max_workers < 1):
+        return _error("max_workers must be a positive integer")
+    if not isinstance(max_results_per_target, int) or max_results_per_target < 1:
+        return _error("max_results_per_target must be a positive integer")
+    try:
+        resolved_output = _resolve_output_dir(output_dir)
+    except ValueError as exc:
+        return _error(str(exc))
+
     script_path = str(SCRIPTS_DIR / "batch_rna_pipeline.py")
 
     args = {
         "n_designs_per_target": n_designs_per_target,
-        "enable_evaluation": enable_evaluation,
-        "enable_filtering": enable_filtering,
+        "no_evaluation": not enable_evaluation,
+        "no_filtering": not enable_filtering,
         "max_results_per_target": max_results_per_target
     }
+    args["output_dir"] = str(resolved_output)
 
     if targets_file:
         args["targets_file"] = targets_file
     elif pdb_dir:
         args["pdb_dir"] = pdb_dir
     elif targets:
-        # Save targets to temporary file
-        import tempfile
-        import json
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump(targets, f)
-            args["targets_file"] = f.name
+        import csv
+        resolved_output.mkdir(parents=True, exist_ok=True)
+        target_file = resolved_output / "targets.csv"
+        fieldnames = ["target_name", "pdb_file", "secondary_structure", "mode", "description"]
+        with target_file.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for item in targets:
+                writer.writerow({
+                    "target_name": item.get("name") or item.get("target_name"),
+                    "pdb_file": item.get("pdb_file", ""),
+                    "secondary_structure": item.get("secondary_structure", ""),
+                    "mode": item.get("mode", "2d"),
+                    "description": item.get("description", ""),
+                })
+        args["targets_file"] = str(target_file)
 
-    if output_dir:
-        args["output_dir"] = output_dir
     if max_workers:
         args["max_workers"] = max_workers
 
@@ -377,9 +472,19 @@ def submit_batch_rna_evaluation(
             target_structures=["(((...)))", "((((...))))"]
         )
     """
-    # This is implemented by running multiple evaluation jobs
+    if not sequences_list or not target_structures:
+        return _error("sequences_list and target_structures must be non-empty")
+    if len(sequences_list) != len(target_structures):
+        return _error("sequences_list and target_structures must have equal length")
+    if any(not group for group in sequences_list):
+        return _error("Each sequence set must be non-empty")
+    try:
+        resolved_output = _resolve_output_dir(output_dir)
+    except ValueError as exc:
+        return _error(str(exc))
+
     import tempfile
-    import json
+    resolved_output.mkdir(parents=True, exist_ok=True)
 
     # Create temporary input file
     batch_data = {
@@ -388,7 +493,9 @@ def submit_batch_rna_evaluation(
         "sequence_names": sequence_names or [f"set_{i}" for i in range(len(sequences_list))]
     }
 
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        mode='w', suffix='.json', dir=str(resolved_output), delete=False
+    ) as f:
         json.dump(batch_data, f)
         batch_file = f.name
 
@@ -396,11 +503,9 @@ def submit_batch_rna_evaluation(
 
     args = {
         "batch_file": batch_file,
-        "use_basic_stats": use_basic_stats
+        "output_dir": str(resolved_output),
+        "use_basic_stats": use_basic_stats,
     }
-
-    if output_dir:
-        args["output_dir"] = output_dir
 
     return job_manager.submit_job(
         script_path=script_path,
@@ -429,6 +534,9 @@ def validate_rna_inputs(
     Returns:
         Dictionary with validation results for each input
     """
+    if not any((sequence, secondary_structure, pdb_file)):
+        return _error("At least one RNA input is required")
+
     results = {"status": "success", "validation_results": {}}
 
     try:
@@ -468,12 +576,22 @@ def validate_rna_inputs(
                     with open(pdb_path, 'r') as f:
                         lines = f.readlines()
 
-                    atom_count = sum(1 for line in lines if line.startswith("ATOM"))
+                    atom_lines = [line for line in lines if line.startswith(("ATOM", "HETATM"))]
+                    parsed = False
+                    try:
+                        from Bio.PDB import PDBParser
+
+                        structure = PDBParser(QUIET=True).get_structure("input", str(pdb_path))
+                        parsed = any(True for _ in structure.get_atoms())
+                    except Exception:
+                        parsed = False
+                    valid = bool(atom_lines) and parsed
                     results["validation_results"]["pdb_file"] = {
-                        "valid": True,
+                        "valid": valid,
                         "exists": True,
-                        "atom_count": atom_count,
-                        "file_size": pdb_path.stat().st_size
+                        "atom_count": len(atom_lines),
+                        "file_size": pdb_path.stat().st_size,
+                        **({"error": "PDB contains no parseable atoms"} if not valid else {}),
                     }
                 except Exception as e:
                     results["validation_results"]["pdb_file"] = {
@@ -490,6 +608,9 @@ def validate_rna_inputs(
 
     except Exception as e:
         return {"status": "error", "error": f"Validation failed: {e}"}
+
+    if any(not item.get("valid", False) for item in results["validation_results"].values()):
+        results["status"] = "error"
 
     return results
 

@@ -47,28 +47,26 @@ def validate_dotbracket(structure: str) -> Tuple[bool, str]:
         Tuple of (is_valid, message)
     """
     try:
-        stack = []
         bracket_pairs = {'(': ')', '[': ']', '{': '}', '<': '>'}
         opening = set(bracket_pairs.keys())
         closing = set(bracket_pairs.values())
+        stacks = {char: [] for char in opening}
+        closing_to_opening = {close: open_ for open_, close in bracket_pairs.items()}
 
         for i, char in enumerate(structure):
             if char in opening:
-                stack.append((char, i))
+                stacks[char].append(i)
             elif char in closing:
-                if not stack:
+                opening_char = closing_to_opening[char]
+                if not stacks[opening_char]:
                     return False, f"Unmatched closing bracket '{char}' at position {i}"
-
-                open_char, open_pos = stack.pop()
-                expected_close = bracket_pairs[open_char]
-                if char != expected_close:
-                    return False, f"Mismatched brackets: '{open_char}' at {open_pos} and '{char}' at {i}"
+                stacks[opening_char].pop()
             elif char not in '.':
                 return False, f"Invalid character '{char}' at position {i}"
 
-        if stack:
-            open_char, open_pos = stack[0]
-            return False, f"Unmatched opening bracket '{open_char}' at position {open_pos}"
+        for open_char, stack in stacks.items():
+            if stack:
+                return False, f"Unmatched opening bracket '{open_char}' at position {stack[0]}"
 
         return True, "Valid dot-bracket notation"
 
@@ -86,17 +84,14 @@ def get_paired_positions(structure: str) -> List[Tuple[int, int]]:
     paired_positions = []
     stacks = {'(': [], '[': [], '{': [], '<': []}
     bracket_pairs = {'(': ')', '[': ']', '{': '}', '<': '>'}
+    closing_to_opening = {close: open_ for open_, close in bracket_pairs.items()}
 
     for i, char in enumerate(structure):
         if char in stacks:
             stacks[char].append(i)
-        elif char in bracket_pairs.values():
-            # Find corresponding opening bracket
-            for open_char, close_char in bracket_pairs.items():
-                if char == close_char and stacks[open_char]:
-                    j = stacks[open_char].pop()
-                    paired_positions.append((j, i))
-                    break
+        elif char in closing_to_opening:
+            j = stacks[closing_to_opening[char]].pop()
+            paired_positions.append((j, i))
 
     return paired_positions
 
@@ -286,6 +281,7 @@ def predict_secondary_structure_simple(sequence: str) -> str:
 def run_rna_structure_analysis(
     sequence: Optional[str] = None,
     secondary_structure: Optional[str] = None,
+    pdb_file: Optional[Union[str, Path]] = None,
     predict_structure: bool = False,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
@@ -321,8 +317,8 @@ def run_rna_structure_analysis(
     config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
 
     # Validate inputs
-    if not sequence and not secondary_structure:
-        raise ValueError("Must provide either sequence or secondary_structure")
+    if not sequence and not secondary_structure and not pdb_file:
+        raise ValueError("Must provide sequence, secondary_structure, or pdb_file")
 
     if predict_structure and not sequence:
         raise ValueError("Cannot predict structure without sequence")
@@ -342,11 +338,59 @@ def run_rna_structure_analysis(
     }
 
     try:
+        pdb_sequence = None
+        pdb_residue_count = None
+        if pdb_file:
+            from Bio.PDB import PDBParser
+
+            pdb_path = Path(pdb_file)
+            if not pdb_path.is_file():
+                raise FileNotFoundError(f"PDB file not found: {pdb_path}")
+            structure = PDBParser(QUIET=True).get_structure("input", str(pdb_path))
+            residues = [
+                residue
+                for model in structure
+                for chain in model
+                for residue in chain
+            ]
+            atoms = [atom for residue in residues for atom in residue]
+            if not atoms:
+                raise ValueError("PDB contains no parseable atoms")
+            three_to_one = {
+                "A": "A", "G": "G", "C": "C", "U": "U",
+                "ADE": "A", "GUA": "G", "CYT": "C", "URA": "U",
+            }
+            pdb_sequence = "".join(
+                three_to_one.get(residue.get_resname().strip().upper(), "N")
+                for residue in residues
+            )
+            pdb_residue_count = len(residues)
+            sequence = sequence or pdb_sequence
+
         # Get or predict secondary structure
         if secondary_structure:
             target_structure = secondary_structure
             if config["verbose"]:
                 print(f"📝 Analyzing provided structure: {target_structure}")
+        elif pdb_file and not predict_structure:
+            target_structure = None
+            results["validation"] = {
+                "is_valid": True,
+                "message": "PDB parsed successfully; no secondary structure supplied",
+            }
+            results["metadata"] = {
+                "structure": None,
+                "analysis_complete": True,
+                "pdb_file": str(pdb_file),
+                "pdb_residue_count": pdb_residue_count,
+                "pdb_sequence": pdb_sequence,
+                "timestamp": datetime.now().isoformat(),
+            }
+            return {
+                **results,
+                "config_used": config,
+                "output_file": None,
+            }
         elif predict_structure and sequence:
             target_structure = predict_secondary_structure_simple(sequence)
             results["prediction"] = {
@@ -368,8 +412,14 @@ def run_rna_structure_analysis(
             }
 
             if not is_valid:
-                if config["verbose"]:
-                    print(f"⚠️  Structure validation failed: {validation_message}")
+                return {
+                    "success": False,
+                    "error": f"Invalid structure: {validation_message}",
+                    "error_type": "ValueError",
+                    "validation": results["validation"],
+                    "config_used": config,
+                    "metadata": {"timestamp": datetime.now().isoformat()},
+                }
             elif config["verbose"]:
                 print("✅ Structure validation passed")
 
@@ -419,6 +469,8 @@ def run_rna_structure_analysis(
         results["metadata"] = {
             "structure": target_structure,
             "analysis_complete": True,
+            "pdb_file": str(pdb_file) if pdb_file else None,
+            "pdb_residue_count": pdb_residue_count,
             "timestamp": datetime.now().isoformat()
         }
 
@@ -451,6 +503,7 @@ def main():
     )
     parser.add_argument('--sequence', help='RNA sequence')
     parser.add_argument('--secondary_structure', help='Secondary structure in dot-bracket notation')
+    parser.add_argument('--pdb_file', help='PDB file to analyze')
     parser.add_argument('--predict', action='store_true', help='Predict structure from sequence')
     parser.add_argument('--output', help='Output JSON file path')
     parser.add_argument('--config', help='Config file (JSON)')
@@ -475,6 +528,7 @@ def main():
         result = run_rna_structure_analysis(
             sequence=args.sequence,
             secondary_structure=args.secondary_structure,
+            pdb_file=args.pdb_file,
             predict_structure=args.predict,
             output_file=args.output,
             config=config

@@ -17,6 +17,7 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
+import os
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 import json
@@ -97,31 +98,32 @@ def get_repo_imports():
 def load_ribonanza_models(config: Dict[str, Any]):
     """Load RibonanzaNet models for evaluation."""
     imports = get_repo_imports()
-
-    # Model paths
-    script_dir = Path(__file__).parent
-    mcp_root = script_dir.parent
-
-    # Try multiple possible locations for models
-    model_locations = [
+    mcp_root = Path(__file__).parent.parent
+    repo_root = Path(
+        os.environ.get("GRNADE_REPO_PATH", mcp_root / "repo" / "geometric-rna-design")
+    )
+    search_roots = [
+        Path(os.environ["GRNADE_MODELS_DIR"]) if os.environ.get("GRNADE_MODELS_DIR") else None,
         mcp_root / "models",
         mcp_root / "examples" / "data",
-        mcp_root / "repo" / "geometric-rna-design" / "checkpoints" / "ribonanzanet"
+        repo_root / "checkpoints" / "ribonanzanet",
+        repo_root / "checkpoints" / "ribonanzanet_sec_struct",
     ]
 
-    ribonanza_path = None
-    ribonanza_ss_path = None
+    def find(name: str) -> Path:
+        for root in search_roots:
+            if root and (root / name).is_file():
+                return (root / name).resolve()
+            if root and (root / Path(name).name).is_file():
+                return (root / Path(name).name).resolve()
+        raise FileNotFoundError(f"Model not found: {name}")
 
-    for loc in model_locations:
-        if (loc / config["ribonanza_model"]).exists():
-            ribonanza_path = loc / config["ribonanza_model"]
-        if (loc / config["ribonanza_ss_model"]).exists():
-            ribonanza_ss_path = loc / config["ribonanza_ss_model"]
-
-    if ribonanza_path is None:
-        raise FileNotFoundError(f"RibonanzaNet model not found: {config['ribonanza_model']}")
-    if ribonanza_ss_path is None:
-        raise FileNotFoundError(f"RibonanzaNetSS model not found: {config['ribonanza_ss_model']}")
+    ribonanza_path = find(config["ribonanza_model"])
+    ribonanza_ss_path = find(config["ribonanza_ss_model"])
+    ribonanza_config = repo_root / "tools" / "ribonanzanet" / "config.yaml"
+    ribonanza_ss_config = repo_root / "tools" / "ribonanzanet_sec_struct" / "config.yaml"
+    if not ribonanza_config.is_file() or not ribonanza_ss_config.is_file():
+        raise FileNotFoundError("RibonanzaNet config files are missing from the gRNAde repo")
 
     # Set device
     if config["device"] == "auto":
@@ -129,23 +131,13 @@ def load_ribonanza_models(config: Dict[str, Any]):
     else:
         device = torch.device(config["device"])
 
-    # Load models
-    try:
-        ribonanza_model = imports["RibonanzaNet"](device=device)
-        ribonanza_model.load_state_dict(torch.load(ribonanza_path, map_location=device))
-        ribonanza_model.eval()
-
-        ribonanza_ss_model = imports["RibonanzaNetSS"](device=device)
-        ribonanza_ss_model.load_state_dict(torch.load(ribonanza_ss_path, map_location=device))
-        ribonanza_ss_model.eval()
-
-        return ribonanza_model, ribonanza_ss_model, device
-
-    except Exception as e:
-        # If model loading fails, return None to use basic evaluation only
-        print(f"⚠️  Warning: Could not load evaluation models: {e}")
-        print("Will use basic sequence statistics only.")
-        return None, None, device
+    ribonanza_model = imports["RibonanzaNet"](
+        str(ribonanza_config), str(ribonanza_path), str(device)
+    )
+    ribonanza_ss_model = imports["RibonanzaNetSS"](
+        str(ribonanza_ss_config), str(ribonanza_ss_path), str(device)
+    )
+    return ribonanza_model.to(device).eval(), ribonanza_ss_model.to(device).eval(), device
 
 
 def evaluate_sequence_basic(sequence: str) -> Dict[str, Any]:
@@ -160,7 +152,13 @@ def evaluate_sequence_basic(sequence: str) -> Dict[str, Any]:
     }
 
 
-def evaluate_sequence_advanced(sequence: str, target_structure: str, models: tuple, imports: dict) -> Dict[str, Any]:
+def evaluate_sequence_advanced(
+    sequence: str,
+    target_structure: str,
+    models: tuple,
+    imports: dict,
+    native_sequence: Optional[str] = None,
+) -> Dict[str, Any]:
     """Evaluate sequence using advanced metrics (with error handling)."""
     ribonanza_model, ribonanza_ss_model, device = models
 
@@ -182,57 +180,25 @@ def evaluate_sequence_advanced(sequence: str, target_structure: str, models: tup
                 "sc_score_ribonanzanet_ss": 0.0
             }
 
-        # Convert to tensor (simplified version)
-        seq_tensor = torch.tensor(seq_indices, dtype=torch.long).to(device)
-
-        # OpenKnot score (with error handling)
-        try:
-            openknot_score = imports["openknot_score_ribonanzanet"](
-                sequences=[sequence],
-                target_sec_struct=target_structure,
-                model=ribonanza_model,
-                device=device
+        samples = np.asarray([seq_indices])
+        mask = np.ones(len(seq_indices), dtype=bool)
+        openknot_score = float(
+            imports["openknot_score_ribonanzanet"](
+                samples, target_structure, mask, ribonanza_model
+            )[0]
+        )
+        sc_ribonanza = None
+        if native_sequence:
+            sc_ribonanza = float(
+                imports["self_consistency_score_ribonanzanet"](
+                    samples, native_sequence, mask, ribonanza_model
+                )[0]
             )
-            # Handle if it returns array
-            if hasattr(openknot_score, '__len__') and len(openknot_score) > 0:
-                openknot_score = float(openknot_score[0])
-            else:
-                openknot_score = float(openknot_score) if openknot_score is not None else 0.0
-        except Exception as e:
-            print(f"⚠️  OpenKnot scoring failed: {e}")
-            openknot_score = 0.0
-
-        # Self-consistency score (SHAPE) (with error handling)
-        try:
-            sc_ribonanza = imports["self_consistency_score_ribonanzanet"](
-                sequences=[sequence],
-                model=ribonanza_model,
-                device=device
+        sc_ribonanza_ss = float(
+            imports["self_consistency_score_ribonanzanet_sec_struct"](
+                samples, target_structure, mask, ribonanza_ss_model
             )
-            # Handle if it returns array
-            if hasattr(sc_ribonanza, '__len__') and len(sc_ribonanza) > 0:
-                sc_ribonanza = float(sc_ribonanza[0])
-            else:
-                sc_ribonanza = float(sc_ribonanza) if sc_ribonanza is not None else 0.0
-        except Exception as e:
-            print(f"⚠️  SHAPE SC scoring failed: {e}")
-            sc_ribonanza = 0.0
-
-        # Self-consistency score (SS) (with error handling)
-        try:
-            sc_ribonanza_ss = imports["self_consistency_score_ribonanzanet_sec_struct"](
-                sequences=[sequence],
-                model=ribonanza_ss_model,
-                device=device
-            )
-            # Handle if it returns array
-            if hasattr(sc_ribonanza_ss, '__len__') and len(sc_ribonanza_ss) > 0:
-                sc_ribonanza_ss = float(sc_ribonanza_ss[0])
-            else:
-                sc_ribonanza_ss = float(sc_ribonanza_ss) if sc_ribonanza_ss is not None else 0.0
-        except Exception as e:
-            print(f"⚠️  Structure SC scoring failed: {e}")
-            sc_ribonanza_ss = 0.0
+        )
 
         return {
             "openknot_score": openknot_score,
@@ -241,12 +207,7 @@ def evaluate_sequence_advanced(sequence: str, target_structure: str, models: tup
         }
 
     except Exception as e:
-        print(f"⚠️  Advanced evaluation failed for sequence {sequence[:10]}...: {e}")
-        return {
-            "openknot_score": 0.0,
-            "sc_score_ribonanzanet": 0.0,
-            "sc_score_ribonanzanet_ss": 0.0
-        }
+        raise RuntimeError(f"Advanced evaluation failed: {e}") from e
 
 
 # ==============================================================================
@@ -255,6 +216,7 @@ def evaluate_sequence_advanced(sequence: str, target_structure: str, models: tup
 def run_rna_evaluation(
     sequences: Union[List[str], str, Path],
     target_structure: str,
+    native_sequence: Optional[str] = None,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
     **kwargs
@@ -310,25 +272,22 @@ def run_rna_evaluation(
         print(f"🔬 Evaluating {len(sequences_list)} RNA sequences")
         print(f"Target structure: {target_structure}")
 
-    # Load models and imports
-    try:
-        imports = get_repo_imports()
-        models = load_ribonanza_models(config)
-        advanced_evaluation = models[0] is not None
-
-        if config["verbose"]:
-            if advanced_evaluation:
-                print("✅ Advanced evaluation models loaded")
-            else:
-                print("⚠️  Using basic evaluation only (models not available)")
-
-    except Exception as e:
-        if config["verbose"]:
-            print(f"⚠️  Could not load evaluation models: {e}")
-            print("Using basic sequence statistics only")
-        imports = None
-        models = (None, None, None)
-        advanced_evaluation = False
+    # Only attempt model loading when advanced evaluation is explicitly requested.
+    advanced_evaluation = False
+    imports = None
+    models = (None, None, None)
+    advanced_error = None
+    if not config.get("use_basic_stats", False):
+        try:
+            imports = get_repo_imports()
+            models = load_ribonanza_models(config)
+            advanced_evaluation = models[0] is not None
+        except Exception as exc:
+            advanced_error = str(exc)
+        if not advanced_evaluation:
+            raise RuntimeError(
+                f"Advanced evaluation requested but unavailable: {advanced_error or 'model load failed'}"
+            )
 
     # Evaluate sequences
     results = []
@@ -342,12 +301,14 @@ def run_rna_evaluation(
 
         # Advanced evaluation (if available)
         if advanced_evaluation and imports:
-            advanced_stats = evaluate_sequence_advanced(sequence, target_structure, models, imports)
+            advanced_stats = evaluate_sequence_advanced(
+                sequence, target_structure, models, imports, native_sequence
+            )
         else:
             advanced_stats = {
-                "openknot_score": 0.0,
-                "sc_score_ribonanzanet": 0.0,
-                "sc_score_ribonanzanet_ss": 0.0
+                "openknot_score": None,
+                "sc_score_ribonanzanet": None,
+                "sc_score_ribonanzanet_ss": None
             }
 
         # Combine results
@@ -364,11 +325,11 @@ def run_rna_evaluation(
     # Calculate summary statistics
     summary_stats = {
         "total_sequences": len(sequences_list),
-        "mean_length": results_df["length"].mean(),
-        "mean_gc_content": results_df["gc_content"].mean(),
-        "mean_openknot_score": results_df["openknot_score"].mean(),
-        "mean_sc_ribonanzanet": results_df["sc_score_ribonanzanet"].mean(),
-        "mean_sc_ribonanzanet_ss": results_df["sc_score_ribonanzanet_ss"].mean(),
+        "mean_length": float(results_df["length"].mean()) if len(results_df) else 0.0,
+        "mean_gc_content": float(results_df["gc_content"].mean()) if len(results_df) else 0.0,
+        "mean_openknot_score": float(results_df["openknot_score"].dropna().mean()) if advanced_evaluation else None,
+        "mean_sc_ribonanzanet": float(results_df["sc_score_ribonanzanet"].dropna().mean()) if advanced_evaluation else None,
+        "mean_sc_ribonanzanet_ss": float(results_df["sc_score_ribonanzanet_ss"].dropna().mean()) if advanced_evaluation else None,
         "advanced_evaluation_used": advanced_evaluation
     }
 
@@ -384,6 +345,7 @@ def run_rna_evaluation(
 
     return {
         "results_df": results_df,
+        "rows": results_df.to_dict(orient="records"),
         "summary_stats": summary_stats,
         "config_used": config,
         "output_file": str(output_path) if output_path else None,
@@ -391,6 +353,8 @@ def run_rna_evaluation(
             "target_structure": target_structure,
             "num_sequences": len(sequences_list),
             "advanced_evaluation": advanced_evaluation,
+            "advanced_evaluation_used": advanced_evaluation,
+            "advanced_error": advanced_error,
             "timestamp": datetime.now().isoformat()
         }
     }
@@ -406,8 +370,12 @@ def main():
     )
     parser.add_argument('--sequences', help='Comma-separated sequences or path to CSV file')
     parser.add_argument('--sequences_file', help='Path to CSV file containing sequences')
+    parser.add_argument('--native_sequence', help='Native RNA sequence for SHAPE comparison')
     parser.add_argument('--target_structure', required=True, help='Target secondary structure')
     parser.add_argument('--output', help='Output CSV file path')
+    parser.add_argument('--output_dir', help='Output directory (batch mode)')
+    parser.add_argument('--batch_file', help='JSON batch specification')
+    parser.add_argument('--basic_only', action='store_true', help='Basic statistics only')
     parser.add_argument('--config', help='Config file (JSON)')
     parser.add_argument('--verbose', action='store_true', help='Verbose output')
 
@@ -419,7 +387,30 @@ def main():
         with open(args.config) as f:
             config = json.load(f)
 
-    # Determine sequences input
+    if args.batch_file:
+        batch = json.load(open(args.batch_file))
+        sequences_list = batch.get("sequences_list", [])
+        target_structures = batch.get("target_structures", [])
+        names = batch.get("sequence_names") or [
+            f"set_{index}" for index in range(len(sequences_list))
+        ]
+        if len(sequences_list) != len(target_structures):
+            parser.error("Batch sequences_list and target_structures length mismatch")
+        output_dir = Path(args.output_dir or Path(args.batch_file).parent)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        combined = []
+        for name, sequences, target in zip(names, sequences_list, target_structures):
+            result = run_rna_evaluation(
+                sequences=sequences,
+                target_structure=target,
+                output_file=output_dir / f"{name}.csv",
+                config={**config, "use_basic_stats": True},
+            )
+            combined.append({"name": name, **result["metadata"], "summary_stats": result["summary_stats"]})
+        json.dump(combined, open(output_dir / "batch_evaluation.json", "w"), indent=2)
+        print(f"✅ Success: Evaluated {len(combined)} sequence sets")
+        return 0
+
     if args.sequences_file:
         sequences_input = args.sequences_file
     elif args.sequences:
@@ -435,12 +426,14 @@ def main():
         config = {}
     if args.verbose:
         config['verbose'] = True
+    config['use_basic_stats'] = args.basic_only
 
     # Run evaluation
     try:
         result = run_rna_evaluation(
             sequences=sequences_input,
             target_structure=args.target_structure,
+            native_sequence=args.native_sequence,
             output_file=args.output,
             config=config
         )
