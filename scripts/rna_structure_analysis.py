@@ -252,23 +252,13 @@ def predict_secondary_structure_simple(sequence: str) -> str:
     """
     length = len(sequence)
 
-    if length < 6:
+    if length < 7:
         return '.' * length
 
-    # Simple heuristic: create a stem-loop structure
-    # This is just for demonstration
-    stem_length = min(4, length // 3)
-    loop_length = max(3, length - 2 * stem_length)
-
-    structure = '(' * stem_length + '.' * loop_length + ')' * stem_length
-
-    # Pad or truncate to match sequence length
-    if len(structure) < length:
-        structure += '.' * (length - len(structure))
-    elif len(structure) > length:
-        structure = structure[:length]
-
-    return structure
+    # Keep both closing brackets and a minimum hairpin loop.
+    stem_length = max(2, min(4, (length - 3) // 2))
+    loop_length = length - (2 * stem_length)
+    return '(' * stem_length + '.' * loop_length + ')' * stem_length
 
 
 # ==============================================================================

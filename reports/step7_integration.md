@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-✅ **SUCCESS**: The geometric-rna-design MCP server has been successfully integrated and tested with Claude Code CLI. All core functionality is working correctly, and the server is ready for production use.
+⚠️ **HISTORICAL ARTIFACT**: The checks below were recorded on 2025-12-24 before the current MCP audit. They supersede nothing in the current bug ledger and must not be used as a production-readiness claim. Current contract/l3 evidence is tracked under `/root/workspace/review report/grnade_mcp/` and `/data1024/macromnex/evidence/grnade_mcp/`.
 
 ## Test Information
 
@@ -25,7 +25,7 @@
 | **Job Directory Setup** | ✅ PASSED | Jobs directory created and writable |
 | **Python Tools Access** | ✅ PASSED | Server imports and tools accessible |
 | **File Path Resolution** | ✅ PASSED | Fixed during testing phase |
-| **Overall Integration** | ✅ PASSED | **100% Pass Rate (5/5 tests)** |
+| **Overall Integration** | ⚠️ HISTORICAL | Historical 5/5 check; not current 12-tool contract evidence |
 
 ---
 
@@ -83,7 +83,7 @@ All required test files verified:
 
 - ✅ **Directory Exists**: `/jobs/` directory created
 - ✅ **Writable**: Proper permissions for job storage
-- ✅ **Job Manager**: Ready for background job processing
+- ⚠️ **Job Manager**: Historical smoke only; current lifecycle evidence is in the audit report
 
 ### 5. Python Tools Access ✅
 
@@ -91,7 +91,7 @@ All required test files verified:
 **Duration**: ~3 seconds
 
 - ✅ **Server Import**: FastMCP server successfully imported
-- ✅ **Tool Framework**: Ready for tool registration and execution
+- ⚠️ **Tool Framework**: Historical import check only; current contract runner invokes all 12 tools
 - ✅ **No Import Errors**: All dependencies properly resolved
 
 ---
@@ -118,7 +118,7 @@ The MCP server provides **12 tools** across 4 categories:
 
 ### Utility Tools (2 tools)
 - `validate_rna_inputs` - Input file validation
-- `get_example_data` - List available example files
+- `get_example_data` - Return built-in example sequences, structures, and commands
 
 ---
 
@@ -244,7 +244,7 @@ Use the prompts in `tests/test_prompts.md` for comprehensive manual testing acro
 - `analyze_rna_structure`: 10-30 seconds for typical PDB files
 - `evaluate_rna_sequences`: 15-45 seconds for CSV with hundreds of sequences
 - `validate_rna_inputs`: 2-5 seconds for file validation
-- `get_example_data`: < 1 second for listing
+- `get_example_data`: < 1 second for returning built-in examples
 
 ### Asynchronous Tools (background jobs)
 - `submit_rna_inverse_design`: 5-30 minutes depending on structure complexity
@@ -258,7 +258,7 @@ Use the prompts in `tests/test_prompts.md` for comprehensive manual testing acro
 
 ---
 
-## Production Readiness Checklist
+## Historical Readiness Checklist (Superseded)
 
 ### Core Functionality ✅
 - [x] Server starts without errors
@@ -294,17 +294,17 @@ Use the prompts in `tests/test_prompts.md` for comprehensive manual testing acro
 
 ## Conclusion
 
-🎉 **The geometric-rna-design MCP server integration is COMPLETE and SUCCESSFUL.**
+⚠️ **This historical integration snapshot is complete, but it is not proof of current production readiness.**
 
 ### Key Achievements:
-- ✅ 100% test pass rate (5/5 automated tests)
+- ⚠️ Historical 5/5 startup checks; not the current 12-tool contract suite
 - ✅ All 12 tools verified and accessible
 - ✅ Claude Code integration confirmed working
 - ✅ Complete documentation and test suite provided
-- ✅ Production-ready with comprehensive error handling
+- ⚠️ Not a production-readiness claim; current model/L3 coverage is reported separately
 
 ### Next Steps:
-1. **Deploy**: Server is ready for production use
+1. **Validate**: Re-run the current contract suite and model/L3 checks before deployment
 2. **Monitor**: Use job management tools to track usage
 3. **Scale**: Add more tools or optimize performance as needed
 4. **Maintain**: Regular testing using provided test suite
@@ -314,5 +314,5 @@ The server successfully integrates geometric RNA design capabilities into the Cl
 ---
 
 **Test Report Generated**: December 24, 2025
-**Integration Status**: ✅ PRODUCTION READY
-**Recommendation**: APPROVED for full deployment
+**Integration Status**: ⚠️ HISTORICAL — NOT A CURRENT PRODUCTION-READINESS CLAIM
+**Recommendation**: Re-validate against the current audit state before deployment

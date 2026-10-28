@@ -100,6 +100,22 @@ def test_explicit_structure_remains_success_when_prediction_flag_is_set():
     assert result["prediction"] == {}
 
 
+def test_heuristic_preview_is_balanced_for_all_supported_lengths():
+    import server
+    from rna_structure_analysis import validate_dotbracket
+
+    for length in range(1, 33):
+        result = server.analyze_rna_structure.fn(
+            sequence="A" * length,
+            predict_structure=True,
+            verbose=False,
+        )
+        assert result["status"] == "partial"
+        predicted = result["prediction"]["predicted_structure"]
+        assert len(predicted) == length
+        assert validate_dotbracket(predicted)[0] is True
+
+
 def test_integration_runner_exercises_every_registered_tool(tmp_path):
     import run_integration_tests
     import server
@@ -122,11 +138,27 @@ def test_integration_runner_exercises_every_registered_tool(tmp_path):
     )
     example = next(record for record in records if record["tool"] == "get_example_data")
     assert example["error_path"]["status"] == "not_applicable"
+    job_status = next(
+        record for record in records if record["tool"] == "get_job_status"
+    )
+    assert job_status["payload"]["status"] == "completed"
+    job_result = next(
+        record for record in records if record["tool"] == "get_job_result"
+    )
+    assert set(job_result["payload"]) >= {"status", "result"}
 
 
 def test_test_prompts_match_actual_tool_contract():
     prompt_text = (REPO_ROOT / "tests" / "test_prompts.md").read_text()
-    readme_text = (REPO_ROOT / "README.md").read_text()
+    documentation = "\n".join(
+        path.read_text()
+        for path in (
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "tests" / "test_prompts.md",
+            REPO_ROOT / "reports" / "step7_integration.md",
+            REPO_ROOT / "reports" / "step7_integration_auto.json",
+        )
+    )
     for stale_name in (
         "structure_path",
         "analysis_type",
@@ -149,8 +181,19 @@ def test_test_prompts_match_actual_tool_contract():
         "get_example_data",
     ):
         assert tool_name in prompt_text
-    assert "100% automated test coverage" not in readme_text
-    assert "Ready for Production" not in readme_text
+    for stale_claim in (
+        "100% automated test coverage",
+        "Ready for Production",
+        "ready for production use",
+        "Production-ready",
+        "PRODUCTION READY",
+        '"ready_for_production": true',
+    ):
+        assert stale_claim not in documentation
+    assert "sample_targets.csv" in prompt_text
+    assert "get_example_data" not in (
+        REPO_ROOT / "tests" / "test_prompts.md"
+    ).read_text().split("### Scenario 5.2", 1)[1].split("### Scenario 5.3", 1)[0]
 
 
 def test_validate_requires_input_and_rejects_fake_pdb(tmp_path):

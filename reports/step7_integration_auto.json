@@ -90,6 +90,9 @@
     "pass_rate": "100.0%",
     "test_duration_seconds": 21.653832,
     "issues_found": 0,
-    "ready_for_production": true
-  }
+    "ready_for_production": false,
+    "historical_claim_superseded": true,
+    "note": "Historical pre-audit artifact from 2025-12-24. It is not current evidence and must not be used as a production-readiness claim."
+  },
+  "historical": true
 }

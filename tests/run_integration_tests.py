@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Union
@@ -75,43 +76,86 @@ def run_tool_contracts(
     discovery = _discover_tools(server_module)
 
     class FakeJobManager:
+        def __init__(self, root):
+            from jobs.manager import JobManager
+
+            self._manager = JobManager(root)
+            self._completed_job_id = self._seed_job(
+                root.parent / "contract_completed.py",
+                "Completed contract job",
+                'import argparse, json\n'
+                'parser = argparse.ArgumentParser()\n'
+                'parser.add_argument("--output")\n'
+                'args = parser.parse_args()\n'
+                'with open(args.output, "w") as handle:\n'
+                '    json.dump({"contract": "completed"}, handle)\n',
+                terminal={"completed"},
+            )
+            self._running_job_id = self._seed_job(
+                root.parent / "contract_running.py",
+                "Running contract job",
+                "import time\ntime.sleep(30)\n",
+                terminal={"running"},
+            )
+
         def submit_job(self, **kwargs):
             return {
                 "status": "submitted",
-                "job_id": "contract-job",
+                "job_id": "contract-submitted-job",
                 "message": "Contract fixture submitted",
             }
 
+        def _job_id_for(self, job_id):
+            if job_id == "contract-submitted-job":
+                return self._completed_job_id
+            if job_id == "contract-running-job":
+                return self._running_job_id
+            return job_id
+
+        def _seed_job(self, script_path, name, source, terminal):
+            script_path.write_text(source)
+            job_id = self._manager.submit_job(
+                script_path=str(script_path),
+                args={},
+                job_name=name,
+            )["job_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                status = self._manager.get_job_status(job_id)
+                if status.get("status") in terminal:
+                    return job_id
+                if status.get("status") in {"failed", "cancelled", "error"}:
+                    raise RuntimeError(f"Contract fixture {name} failed: {status}")
+                time.sleep(0.05)
+            raise RuntimeError(f"Contract fixture {name} did not reach {terminal}")
+
         def get_job_status(self, job_id):
-            if job_id != "contract-job":
-                return {"status": "error", "error": f"Job {job_id} not found"}
-            return {"status": "success", "job_id": job_id, "job_status": "completed"}
+            resolved = self._job_id_for(job_id)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                result = self._manager.get_job_status(resolved)
+                if result.get("status") in {"completed", "failed", "cancelled", "error"}:
+                    return result
+                time.sleep(0.05)
+            return {"status": "error", "error": "Contract job did not reach a terminal state"}
 
         def get_job_result(self, job_id):
-            if job_id != "contract-job":
-                return {"status": "error", "error": f"Job {job_id} not found"}
-            return {"status": "success", "job_id": job_id, "results": []}
+            return self._manager.get_job_result(self._job_id_for(job_id))
 
         def get_job_log(self, job_id, tail=50):
-            if job_id != "contract-job":
-                return {"status": "error", "error": f"Job {job_id} not found"}
-            return {"status": "success", "job_id": job_id, "log_lines": []}
+            return self._manager.get_job_log(self._job_id_for(job_id), tail)
 
         def cancel_job(self, job_id):
-            if job_id != "contract-job":
-                return {"status": "error", "error": f"Job {job_id} not found"}
-            return {"status": "success", "job_id": job_id, "message": "Cancelled"}
+            return self._manager.cancel_job(self._job_id_for(job_id))
 
         def list_jobs(self, status=None):
-            if status not in {None, "pending", "running", "completed", "failed", "cancelled"}:
-                return {"status": "error", "error": f"Invalid status: {status}"}
-            return {"status": "success", "jobs": [], "total": 0}
+            return self._manager.list_jobs(status)
 
     calls = {
-        "get_job_status": {"job_id": "contract-job"},
-        "get_job_result": {"job_id": "contract-job"},
-        "get_job_log": {"job_id": "contract-job", "tail": 5},
-        "cancel_job": {"job_id": "contract-job"},
+        "get_job_status": {"job_id": "${submitted_job_id}"},
+        "get_job_result": {"job_id": "${submitted_job_id}"},
+        "get_job_log": {"job_id": "${submitted_job_id}", "tail": 5},
+        "cancel_job": {"job_id": "contract-running-job"},
         "list_jobs": {"status": "completed"},
         "analyze_rna_structure": {
             "secondary_structure": "(((...)))",
@@ -190,25 +234,44 @@ def run_tool_contracts(
     }
 
     original_manager = server_module.job_manager
-    server_module.job_manager = FakeJobManager()
+    server_module.job_manager = FakeJobManager(work_dir / "jobs")
     records = []
     try:
-        for name in EXPECTED_TOOLS:
+        submitted_job_id = None
+        ordered_tools = (
+            "submit_rna_inverse_design",
+            "submit_batch_rna_pipeline",
+            "submit_batch_rna_evaluation",
+        ) + tuple(name for name in EXPECTED_TOOLS if name not in {
+            "submit_rna_inverse_design",
+            "submit_batch_rna_pipeline",
+            "submit_batch_rna_evaluation",
+        })
+        for name in ordered_tools:
+            arguments = {
+                key: (
+                    submitted_job_id if value == "${submitted_job_id}"
+                    else value
+                )
+                for key, value in calls[name].items()
+            }
             record = {
                 "tool": name,
-                "arguments": calls[name],
+                "arguments": arguments,
                 "status": "failed",
                 "payload_status": None,
+                "payload": None,
                 "json_serializable": False,
             }
             try:
-                payload = _invoke_tool(server_module, name, calls[name])
+                payload = _invoke_tool(server_module, name, arguments)
+                record["payload"] = payload
                 record["payload_status"] = (
                     payload.get("status") if isinstance(payload, dict) else None
                 )
                 json.dumps(payload)
                 record["json_serializable"] = True
-                success_statuses = {"success", "submitted"}
+                success_statuses = {"success", "submitted", "completed"}
                 if name == "analyze_rna_structure":
                     success_statuses.add("partial")
                 if record["payload_status"] not in success_statuses:
@@ -217,6 +280,12 @@ def run_tool_contracts(
                     record["error"] = "Payload is not a JSON object or array"
                 else:
                     record["status"] = "passed"
+                    if name in {
+                        "submit_rna_inverse_design",
+                        "submit_batch_rna_pipeline",
+                        "submit_batch_rna_evaluation",
+                    } and submitted_job_id is None:
+                        submitted_job_id = payload.get("job_id")
             except Exception as exc:
                 record["error"] = f"{type(exc).__name__}: {exc}"
             error_record = {
@@ -237,11 +306,15 @@ def run_tool_contracts(
                             "Invalid input was not rejected with status=error"
                         )
                 except Exception as exc:
-                    error_record["status"] = "passed"
-                    error_record["rejected_by"] = type(exc).__name__
+                    if type(exc).__name__ == "ValidationError":
+                        error_record["status"] = "passed"
+                        error_record["rejected_by"] = "protocol_validation"
+                    else:
+                        error_record["error"] = f"{type(exc).__name__}: {exc}"
                     error_record["error"] = str(exc)
             record["error_path"] = error_record
             records.append(record)
+        records.sort(key=lambda item: EXPECTED_TOOLS.index(item["tool"]))
     finally:
         server_module.job_manager = original_manager
 

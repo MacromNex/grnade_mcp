@@ -71,12 +71,13 @@ Use the geometric-rna-design validate_rna_inputs tool to check if these inputs a
 
 ### Prompt 2.4: Get Example Data
 ```
-Use the geometric-rna-design get_example_data tool to show me what example files are available for testing.
+Use the geometric-rna-design get_example_data tool to show built-in example sequences,
+structures, and example commands for testing.
 ```
 
 **Expected Behavior**:
-- Lists available example files
-- Shows descriptions and file types
+- Returns built-in example sequences, dot-bracket structures, and example commands
+- Does not claim to enumerate repository file paths
 
 ### Prompt 2.5: Error Handling Test
 ```
@@ -232,7 +233,7 @@ Walk me through this entire process step by step.
 ```
 I have multiple targets in "examples/data/sequences/sample_targets.csv" that I want to process through the full pipeline. Please:
 
-1. First, inspect the CSV schema with get_example_data and validate a representative sequence
+1. First, inspect the `sample_targets.csv` header and validate a representative sequence
 2. Submit a batch pipeline job with targets_file and max_workers=1
 3. Monitor the job progress
 4. When complete, submit a batch evaluation job
