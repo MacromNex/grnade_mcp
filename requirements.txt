@@ -1,5 +1,5 @@
 # Core dependencies for gRNAde MCP
-fastmcp>=0.2.0
+fastmcp==2.14.1
 loguru
 
 # gRNAde core dependencies

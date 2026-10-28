@@ -7,6 +7,7 @@ import threading
 import re
 import signal
 import hashlib
+import csv
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any, List
@@ -32,6 +33,7 @@ class JobManager:
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._cancelled_jobs: set[str] = set()
         self._metadata_lock = threading.RLock()
+        self._instance_token = uuid.uuid4().hex
         self._reconcile_orphans()
 
     @staticmethod
@@ -68,6 +70,7 @@ class JobManager:
                 if pid and self._pid_is_alive(int(pid)):
                     metadata["orphaned"] = True
                     metadata["error"] = "Job process is alive but not owned by this manager"
+                    metadata["orphan_pid"] = int(pid)
                     self._save_metadata(job_dir.name, metadata)
                     continue
                 metadata["status"] = JobStatus.FAILED.value
@@ -115,7 +118,8 @@ class JobManager:
             "submitted_at": datetime.now().isoformat(),
             "started_at": None,
             "completed_at": None,
-            "error": None
+            "error": None,
+            "manager_token": self._instance_token,
         }
 
         self._save_metadata(job_id, metadata)
@@ -346,6 +350,26 @@ class JobManager:
                     return {"status": "error", "error": f"Failed to read output file: {e}"}
             else:
                 if artifacts:
+                    csv_artifacts = [
+                        item for item in artifacts
+                        if item["path"].lower().endswith(".csv")
+                    ]
+                    if csv_artifacts:
+                        path = Path(csv_artifacts[0]["path"])
+                        try:
+                            with path.open(newline="") as handle:
+                                rows = list(csv.DictReader(handle))
+                            return {
+                                "status": "success",
+                                "result": {"rows": rows, "artifacts": artifacts},
+                                "artifacts": artifacts,
+                                "output_file": str(path),
+                            }
+                        except Exception as exc:
+                            return {
+                                "status": "error",
+                                "error": f"Failed to read artifact CSV: {exc}",
+                            }
                     return {
                         "status": "success",
                         "result": {"artifacts": artifacts},
@@ -411,8 +435,22 @@ class JobManager:
             except Exception as e:
                 return {"status": "error", "error": f"Failed to cancel job: {e}"}
 
-        # Check if job is already completed/failed
         metadata = self._load_metadata(job_id)
+        if metadata and metadata.get("orphaned") and metadata.get("orphan_pid"):
+            pid = int(metadata["orphan_pid"])
+            if self._pid_is_alive(pid):
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                except (ProcessLookupError, PermissionError) as exc:
+                    return {"status": "error", "error": f"Failed to cancel orphan: {exc}"}
+                metadata["status"] = JobStatus.CANCELLED.value
+                metadata["orphaned"] = False
+                metadata["error"] = None
+                metadata["completed_at"] = datetime.now().isoformat()
+                self._save_metadata(job_id, metadata)
+                return {"status": "success", "message": f"Orphaned job {job_id} cancelled"}
+
+        # Check if job is already completed/failed
         if metadata:
             if metadata["status"] in [JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
                 return {"status": "error", "error": f"Job {job_id} is already {metadata['status']}"}

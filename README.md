@@ -109,7 +109,7 @@ Use the analyze_rna_structure tool with secondary_structure "(((...)))"
 
 ### Long-Running Design (Async)
 ```
-1. Submit: Use submit_rna_inverse_design with secondary_structure "(((...)))" and mode "2d"
+1. Submit: Use submit_rna_inverse_design with secondary_structure "(((...)))", native_seq "AAAACCCUU", and mode "2d"
    → Returns: {"job_id": "abc123", "status": "submitted"}
 
 2. Check: Use get_job_status with job_id "abc123"
@@ -132,8 +132,8 @@ Use submit_batch_rna_pipeline with targets_file "targets.csv" and output_dir "re
 mamba run -p ./env python tests/test_mcp.py
 mamba run -p ./env python tests/test_jobs.py
 
-# Test server
-mamba run -p ./env python src/server.py --help
+# Bounded server import/tool-discovery check
+python -c "from src.server import mcp; print(mcp)"
 
 # Test with MCP inspector
 npx @anthropic/mcp-inspector src/server.py

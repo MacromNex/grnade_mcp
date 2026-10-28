@@ -298,7 +298,7 @@ def submit_rna_inverse_design(
         - get_job_log(job_id) to see execution logs
 
     Example:
-        submit_rna_inverse_design(secondary_structure="(((...)))", mode="2d", n_designs=20)
+        submit_rna_inverse_design(secondary_structure="(((...)))", native_seq="AAAACCCUU", mode="2d", n_designs=20)
         submit_rna_inverse_design(pdb_file="structure.pdb", mode="3d", n_designs=50)
     """
     if mode not in {"2d", "3d"}:
@@ -311,6 +311,23 @@ def submit_rna_inverse_design(
         return _error("secondary_structure is required for 2d mode")
     if mode == "2d" and not native_seq:
         return _error("native_seq is required for 2d mode")
+    if mode == "2d":
+        from rna_structure_analysis import validate_dotbracket
+        valid, message = validate_dotbracket(secondary_structure)
+        if not valid:
+            return _error(f"Invalid secondary_structure: {message}")
+        if len(native_seq) != len(secondary_structure):
+            return _error("native_seq length must match secondary_structure length")
+        if set(native_seq.upper()) - set("ACGU"):
+            return _error("native_seq may contain only A, C, G, U")
+    if partial_seq:
+        structure = secondary_structure or (
+            None if not pdb_file else None
+        )
+        if structure and len(partial_seq) != len(structure):
+            return _error("partial_seq length must match secondary_structure length")
+        if set(partial_seq) - set("ACGU_"):
+            return _error("partial_seq may contain only A, C, G, U, _")
     if mode == "3d" and not pdb_file:
         return _error("pdb_file is required for 3d mode")
     if pdb_file and not Path(pdb_file).is_file():
@@ -613,15 +630,26 @@ def validate_rna_inputs(
 
                         structure = PDBParser(QUIET=True).get_structure("input", str(pdb_path))
                         parsed = any(True for _ in structure.get_atoms())
+                        rna_residues = {
+                            "A", "G", "C", "U", "ADE", "GUA", "CYT", "URA",
+                        }
+                        has_rna = any(
+                            residue.get_resname().strip().upper() in rna_residues
+                            for residue in structure.get_residues()
+                        )
                     except Exception:
                         parsed = False
-                    valid = bool(atom_lines) and parsed
+                        has_rna = False
+                    valid = bool(atom_lines) and parsed and has_rna
                     results["validation_results"]["pdb_file"] = {
                         "valid": valid,
                         "exists": True,
                         "atom_count": len(atom_lines),
                         "file_size": pdb_path.stat().st_size,
-                        **({"error": "PDB contains no parseable atoms"} if not valid else {}),
+                        **(
+                            {"error": "PDB contains no parseable RNA residues"}
+                            if not valid else {}
+                        ),
                     }
                 except Exception as e:
                     results["validation_results"]["pdb_file"] = {
@@ -678,7 +706,7 @@ def get_example_data() -> dict:
                     'evaluate_rna_sequences(["GGGAAACCC", "AUCGAUCG"], "(((...)))")'
                 ],
                 "rna_design": [
-                    'submit_rna_inverse_design(secondary_structure="(((...)))", mode="2d", n_designs=20)'
+                    'submit_rna_inverse_design(secondary_structure="(((...)))", native_seq="AAAACCCUU", mode="2d", n_designs=20)'
                 ]
             }
         }

@@ -72,7 +72,12 @@ def get_repo_imports():
     from pathlib import Path
 
     # Add repo to path
-    repo_path = Path(__file__).parent.parent / "repo" / "geometric-rna-design"
+    repo_path = Path(
+        os.environ.get(
+            "GRNADE_REPO_PATH",
+            Path(__file__).parent.parent / "repo" / "geometric-rna-design",
+        )
+    )
     sys.path.insert(0, str(repo_path))
 
     try:
@@ -347,6 +352,7 @@ def run_rna_evaluation(
         "results_df": results_df,
         "rows": results_df.to_dict(orient="records"),
         "summary_stats": summary_stats,
+        "advanced_evaluation_used": advanced_evaluation,
         "config_used": config,
         "output_file": str(output_path) if output_path else None,
         "metadata": {

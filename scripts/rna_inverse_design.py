@@ -220,8 +220,9 @@ def prepare_structure_data(
 def create_partial_bias(partial_seq: str, featurizer, device, out_dim: int):
     if not partial_seq:
         return None
-    if len(partial_seq) != len(partial_seq):
-        raise ValueError("Invalid partial sequence")
+    allowed = set(featurizer.letter_to_num) | {"_"}
+    if any(residue not in allowed for residue in partial_seq):
+        raise ValueError("partial_seq contains invalid characters")
     tokens = [
         featurizer.letter_to_num[residue]
         if residue in featurizer.letter_to_num and residue != "_"
@@ -331,7 +332,8 @@ def run_rna_inverse_design(
         valid, message = _validate_structure(secondary_structure)
         if not valid:
             raise ValueError(message)
-    if partial_seq and secondary_structure and len(partial_seq) != len(secondary_structure):
+    expected_length = len(secondary_structure) if secondary_structure else None
+    if partial_seq and expected_length and len(partial_seq) != expected_length:
         raise ValueError("partial_seq length must match secondary_structure length")
     if config["n_pass"] < 1 or config["total_samples"] < 1:
         raise ValueError("n_pass and total_samples must be positive")

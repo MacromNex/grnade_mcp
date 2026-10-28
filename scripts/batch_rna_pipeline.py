@@ -20,6 +20,7 @@ import argparse
 import os
 import json
 import glob
+import re
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -101,8 +102,14 @@ def load_targets_from_csv(csv_file: Union[str, Path]) -> List[Dict[str, Any]]:
             value = row.get(key, None)
             return None if pd.isna(value) else value
 
+        name = str(row['target_name'])
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+            raise ValueError(
+                f"Unsafe target_name: {name!r}; use letters, digits, dot, underscore, hyphen"
+            )
+
         target = {
-            'name': row['target_name'],
+            'name': name,
             'pdb_file': text_value('pdb_file'),
             'secondary_structure': text_value('secondary_structure'),
             'mode': text_value('mode') or ('3d' if text_value('pdb_file') else '2d'),

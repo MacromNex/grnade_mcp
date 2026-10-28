@@ -360,9 +360,11 @@ def run_rna_structure_analysis(
                 "A": "A", "G": "G", "C": "C", "U": "U",
                 "ADE": "A", "GUA": "G", "CYT": "C", "URA": "U",
             }
+            names = [residue.get_resname().strip().upper() for residue in residues]
+            if not any(name in three_to_one for name in names):
+                raise ValueError("PDB contains no RNA residues")
             pdb_sequence = "".join(
-                three_to_one.get(residue.get_resname().strip().upper(), "N")
-                for residue in residues
+                three_to_one.get(name, "N") for name in names
             )
             pdb_residue_count = len(residues)
             sequence = sequence or pdb_sequence

@@ -203,6 +203,18 @@ def test_batch_loader_normalizes_empty_csv_fields(tmp_path):
     assert targets[0]["partial_seq"] is None
 
 
+def test_batch_loader_rejects_unsafe_target_name(tmp_path):
+    from batch_rna_pipeline import load_targets_from_csv
+
+    csv_path = tmp_path / "targets.csv"
+    csv_path.write_text(
+        "target_name,pdb_file,secondary_structure,mode,native_seq,partial_seq,description\n"
+        "../../escape,,(((...))),2d,AAAACCCUU,,bad\n"
+    )
+    with pytest.raises(ValueError):
+        load_targets_from_csv(csv_path)
+
+
 def test_batch_evaluation_requires_safe_sequence_names(monkeypatch):
     import server
 
@@ -313,6 +325,19 @@ def test_submit_requires_synchronous_validation(monkeypatch):
     assert result["status"] == "error"
     assert not called
 
+    invalid = server.submit_rna_inverse_design.fn(
+        secondary_structure="((..))]", native_seq="AAAACCC",
+        mode="2d", n_designs=1,
+        output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
+    )
+    assert invalid["status"] == "error"
+    mismatch = server.submit_rna_inverse_design.fn(
+        secondary_structure="(((...)))", native_seq="AAAACCCUUU",
+        mode="2d", n_designs=1,
+        output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
+    )
+    assert mismatch["status"] == "error"
+
 
 def test_design_model_contract_with_fake_modules(monkeypatch):
     import rna_inverse_design as design
@@ -364,3 +389,43 @@ def test_pdb_only_analysis_parses_structure():
     assert result["status"] == "partial"
     assert result["metadata"]["pdb_residue_count"] > 0
     assert result["metadata"]["pdb_sequence"]
+
+
+def test_partial_sequence_rejects_invalid_length_and_chars():
+    import rna_inverse_design as design
+
+    class Featurizer:
+        letter_to_num = {"A": 0, "G": 1, "C": 2, "U": 3, "_": 4}
+
+    with pytest.raises(ValueError):
+        design.create_partial_bias("AX_", Featurizer(), "cpu", 4)
+
+
+def test_validate_rejects_non_rna_pdb(tmp_path):
+    import server
+
+    protein = tmp_path / "protein.pdb"
+    protein.write_text(
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\n"
+    )
+    result = server.validate_rna_inputs.fn(pdb_file=str(protein))
+    assert result["status"] == "error"
+    assert result["validation_results"]["pdb_file"]["valid"] is False
+
+
+def test_documentation_2d_example_has_native_sequence(monkeypatch):
+    import server
+    examples = server.get_example_data.fn()
+    command = examples["example_data"]["example_commands"]["rna_design"][0]
+    assert "native_seq" in command
+
+
+def test_extra_sequence_names_are_validated(monkeypatch):
+    import server
+    result = server.submit_batch_rna_evaluation.fn(
+        sequences_list=[["GGGAAACCC"]],
+        target_structures=["(((...)))"],
+        sequence_names=["ok", "extra"],
+        output_dir="/data1024/macromnex/tmp/grnade_mcp/test",
+    )
+    assert result["status"] == "error"

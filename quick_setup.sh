@@ -24,10 +24,19 @@ echo "Command: ./env/bin/pip install -r requirements.txt"
 ./env/bin/pip install -r requirements.txt
 
 echo ""
-echo "[Step 3/3] Running setup command..."
-echo "Command: ./env/bin/pip install --ignore-installed fastmcp"
+echo "[Step 2b/3] Fetch pinned gRNAde reference repository"
+if [ ! -d repo/geometric-rna-design/.git ]; then
+  mkdir -p repo
+  git clone https://github.com/chaitjo/geometric-rna-design.git repo/geometric-rna-design
+fi
+git -C repo/geometric-rna-design fetch --depth=1 origin 2453b18778a1981ac25f314790e5395f1e9ab218
+git -C repo/geometric-rna-design checkout --detach 2453b18778a1981ac25f314790e5395f1e9ab218
 
-./env/bin/pip install --ignore-installed fastmcp
+echo ""
+echo "[Step 3/3] Running setup command..."
+echo "Command: ./env/bin/pip install --ignore-installed fastmcp==2.14.1"
+
+./env/bin/pip install --ignore-installed fastmcp==2.14.1
 
 echo ""
 echo "=========================================="
