@@ -27,6 +27,14 @@ mcp = FastMCP("grnade")
 
 DATA_ROOT = Path("/data1024/macromnex")
 DEFAULT_OUTPUT_ROOT = DATA_ROOT / "tmp" / "grnade_mcp" / "mcp-outputs"
+OUTPUT_ROOTS = tuple(
+    Path(item).expanduser()
+    for item in os.environ.get(
+        "GRNADE_OUTPUT_ROOTS",
+        f"{DATA_ROOT}{os.pathsep}/data1030/macromnex",
+    ).split(os.pathsep)
+    if item
+)
 
 
 def _resolve_output_dir(output_dir: Optional[str]) -> Path:
@@ -34,9 +42,12 @@ def _resolve_output_dir(output_dir: Optional[str]) -> Path:
         DEFAULT_OUTPUT_ROOT / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     )
     path = path.resolve()
-    data_root = DATA_ROOT.resolve()
-    if path != data_root and data_root not in path.parents:
-        raise ValueError(f"output_dir must be under {data_root}")
+    allowed_roots = tuple(root.resolve() for root in OUTPUT_ROOTS)
+    if not any(path == root or root in path.parents for root in allowed_roots):
+        raise ValueError(
+            "output_dir must resolve under one of: "
+            + ", ".join(str(root) for root in allowed_roots)
+        )
     return path
 
 

@@ -1,6 +1,7 @@
 """Regression tests for the approved grnade_mcp audit findings."""
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -253,7 +254,9 @@ def test_submit_argument_mapping(monkeypatch):
     assert args["n_pass"] == 3
     assert args["native_seq"] == "AAAACCCUU"
     assert "n_designs" not in args
-    assert args["output_dir"].startswith("/data1024/")
+    assert Path(args["output_dir"]) == Path(
+        "/data1024/macromnex/tmp/grnade_mcp/test"
+    ).resolve()
 
 
 def test_submit_3d_maps_pdb_name(monkeypatch):
