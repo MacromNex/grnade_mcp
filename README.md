@@ -320,6 +320,14 @@ mamba run -p ./env python src/server.py --help
 - **Contract Tested**: The 12-tool FastMCP contract is exercised by
   `tests/run_integration_tests.py`; model/L3 readiness is validated separately
 
+### Job Monitoring, Cancellation, and Recovery
+
+The server does not expose native pause/resume operations for a running job.
+Use `get_job_status` and `get_job_log` to monitor progress, `list_jobs` to
+inspect the queue, and `cancel_job` to terminate a job that should not finish.
+After a failed or cancelled job, inspect its persisted artifacts and submit a
+new job with a new `job_name`; the original job ID is terminal.
+
 ## Status
 
 - ✅ **Contract Validated**: All 12 MCP tools are discoverable and callable
