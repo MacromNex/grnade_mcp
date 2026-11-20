@@ -630,6 +630,9 @@ def main():
 
         successful = result["summary"]["successful_designs"]
         total = result["summary"]["total_targets"]
+        if total == 0:
+            print("\n❌ Batch pipeline received no eligible targets")
+            return 1
         if successful != total:
             print(f"\n❌ Batch pipeline completed with {successful}/{total} successful targets")
             return 1
