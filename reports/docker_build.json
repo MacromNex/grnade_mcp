@@ -1,0 +1,38 @@
+{
+  "mcp_name": "grnade_mcp",
+  "image": "grnade_mcp:latest",
+  "image_size": "3.86GB",
+  "gpu": false,
+  "docker_args": [],
+  "docker_volumes": [],
+  "weights_baked": [
+    "chaitjo/gRNAde@91491fc: gRNAde_drop3d@0.75_maxlen@500.h5 -> /app/repo/geometric-rna-design/checkpoints/ (symlinked into /app/models/)",
+    "chaitjo/gRNAde@91491fc: ribonanzanet/ribonanzanet.pt -> checkpoints/ribonanzanet/ (symlinked into /app/models/)",
+    "chaitjo/gRNAde@91491fc: ribonanzanet_sec_struct/ribonanzanet_ss.pt -> checkpoints/ribonanzanet_sec_struct/ (symlinked into /app/models/)"
+  ],
+  "smoke_test": {
+    "initialize": "pass",
+    "tools_list": 12,
+    "sync_call": {
+      "tool": "analyze_rna_structure",
+      "result": "pass",
+      "evidence": "{\"status\": \"success\", ... \"structure_analysis\": {\"length\": 30, \"paired_positions\": 10, \"unpaired_positions\": 10, \"total_base_pairs\": 10, \"has_pseudoknots\": false, \"num_stems\": 2, ...}} (pure-Python tool, no model)"
+    },
+    "async_job": {
+      "tool": "submit_rna_inverse_design",
+      "result": "fail",
+      "detail": "exit code 2: 'unrecognized arguments: --n_designs 2'; run directly with valid args the script reaches the model and fails with \"TypeError: gRNAde.__init__() got an unexpected keyword argument 'model_path'\" (tool bug). submit_batch_rna_evaluation also fails (exit 2, unsupported --batch_file)."
+    }
+  },
+  "known_issues": [
+    "No model-backed tool works, because of bugs in the MCP code (the same in the local env): the Docker image has every dependency, the upstream repo imports and the checkpoints are found.",
+    "scripts/rna_inverse_design.py:149-154 calls gRNAde(model_path=..., device=..., model_type=...), but upstream src/models.py:77 gRNAde.__init__ takes only architecture args: TypeError 'unexpected keyword argument model_path'. Also sample_sequences passes a dict to RNAGraphFeaturizer (scripts/rna_inverse_design.py:164), which is not the upstream API.",
+    "submit_rna_inverse_design passes --n_designs, which the script does not define (it has --total_samples), so the job exits with code 2. submit_batch_rna_evaluation passes --batch_file/--use_basic_stats, also undefined in scripts/rna_evaluation.py:407-412. submit_batch_rna_pipeline is expected to fail similarly, since it calls run_rna_inverse_design.",
+    "evaluate_rna_sequences: scripts/rna_evaluation.py:134 calls RibonanzaNet(device=...) with the default config_filepath='config.yaml' (relative to cwd), so 'No such file or directory: config.yaml' and it silently falls back to basic statistics (openknot/self-consistency scores = 0.0). It then returns a pandas DataFrame (results_df), which fastmcp cannot serialize: 'Unable to serialize unknown type: DataFrame', so the tool call errors.",
+    "Upstream src/constants.py reads PROJECT_PATH/DATA_PATH/X3DNA/ETERNAFOLD from the environment and fails at import (os.path.join(None, ...)) if they are unset. The image sets them; the local env does not (that is why advanced evaluation also fails locally, with a different error). EternaFold is not built (unused by the MCP tools).",
+    "rna_inverse_design looks for the checkpoint in <MCP_ROOT>/models/ or repo/.../models/, but upstream keeps it in checkpoints/. The image symlinks it into /app/models/.",
+    "Sync tools print progress lines (emoji) to stdout, which show up as non-JSON stdout.",
+    "CPU-only torch 2.1.0 + PyG wheels (pt21cpu), matching the local env."
+  ],
+  "status": "partial"
+}

@@ -2,6 +2,28 @@
 
 MCP server providing tools for RNA structure analysis, sequence evaluation, inverse design, and batch processing using gRNAde (geometric RNA design).
 
+## Quick Start with Docker
+
+### Approach 1: Pull Pre-built Image from GitHub
+```bash
+docker pull ghcr.io/macromnex/grnade_mcp:latest
+claude mcp add grnade -- docker run -i --rm --user `id -u`:`id -g` -v `pwd`:`pwd` ghcr.io/macromnex/grnade_mcp:latest
+```
+
+### Approach 2: Build Docker Image Locally
+```bash
+git clone https://github.com/MacromNex/grnade_mcp.git
+cd grnade_mcp
+docker build -t grnade_mcp:latest .
+claude mcp add grnade -- docker run -i --rm --user `id -u`:`id -g` -v `pwd`:`pwd` grnade_mcp:latest
+```
+
+**Note:** Run from your project directory; `` `pwd` `` is mounted so the server can read your inputs and write outputs.
+Use absolute paths under that directory for input and output files.
+
+The image uses CPU PyTorch (matching the reference environment), so no GPU flags are needed. The gRNAde
+(`gRNAde_drop3d@0.75_maxlen@500.h5`) and RibonanzaNet / RibonanzaNet-SS checkpoints are baked in.
+
 ## Installation
 
 ### Quick Setup
