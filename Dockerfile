@@ -57,6 +57,8 @@ ENV PROJECT_PATH=/app/repo/geometric-rna-design/ \
     HOME=/tmp \
     PYTHONUNBUFFERED=1 \
     MPLCONFIGDIR=/tmp/matplotlib \
+    GRNADE_OUTPUT_ROOTS=/ \
+    GRNADE_MODELS_DIR=/app/models \
     PATH=/app/env/bin:/app/repo/geometric-rna-design/tools/x3dna-v2.4/bin:$PATH
 ENTRYPOINT []
 CMD ["/app/env/bin/python", "src/server.py"]
